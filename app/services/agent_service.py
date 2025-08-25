@@ -1,0 +1,380 @@
+import openai
+import json
+import re
+from typing import Dict, List, Any, Optional
+from datetime import datetime
+import os
+from dotenv import load_dotenv
+
+from app.services.reservation_service import ReservationService
+from app.services.menu_service import MenuService
+from app.services.enrichment_service import EnrichmentService
+from app.services.call_service import CallService
+
+load_dotenv()
+
+class RestaurantAgent:
+    def __init__(self):
+        # Initialize OpenAI client only if API key is available
+        api_key = os.getenv("OPENAI_API_KEY")
+        if api_key and api_key != "your_openai_api_key_here":
+            try:
+                self.openai_client = openai.OpenAI(api_key=api_key)
+                self.use_openai = True
+            except:
+                self.openai_client = None
+                self.use_openai = False
+        else:
+            self.openai_client = None
+            self.use_openai = False
+            
+        self.reservation_service = ReservationService()
+        self.menu_service = MenuService()
+        self.enrichment_service = EnrichmentService()
+        self.call_service = CallService()
+        
+        # Intent patterns for classification
+        self.intent_patterns = {
+            "reservation_search": [
+                r"reservation", r"book", r"table", r"available", r"friday", r"saturday",
+                r"dinner", r"lunch", r"party", r"people", r"time", r"date"
+            ],
+            "menu_request": [
+                r"menu", r"dish", r"food", r"pasta", r"steak", r"pizza", r"compare",
+                r"price", r"what.*serve", r"offer"
+            ],
+            "restaurant_info": [
+                r"info", r"about", r"review", r"rating", r"eater", r"yelp", r"google",
+                r"enrich", r"details", r"description"
+            ],
+            "call_restaurant": [
+                r"call", r"phone", r"speak", r"talk", r"contact", r"ring"
+            ]
+        }
+
+    async def process_message(self, message: str, user_id: Optional[str] = None, context: Optional[Dict] = None) -> Dict[str, Any]:
+        """Main method to process user messages and determine appropriate actions"""
+        
+        # Classify intent
+        intent = self._classify_intent(message.lower())
+        
+        # Extract entities
+        entities = self._extract_entities(message)
+        
+        # Process based on intent
+        if intent == "reservation_search":
+            return await self._handle_reservation_search(message, entities, context)
+        elif intent == "menu_request":
+            return await self._handle_menu_request(message, entities, context)
+        elif intent == "restaurant_info":
+            return await self._handle_restaurant_info(message, entities, context)
+        elif intent == "call_restaurant":
+            return await self._handle_call_request(message, entities, context)
+        else:
+            return await self._handle_general_query(message, context)
+
+    def _classify_intent(self, message: str) -> str:
+        """Classify the intent of the user message"""
+        scores = {}
+        
+        for intent, patterns in self.intent_patterns.items():
+            score = sum(1 for pattern in patterns if re.search(pattern, message))
+            scores[intent] = score
+        
+        # Return the intent with highest score, or "general" if no clear intent
+        max_score = max(scores.values())
+        if max_score > 0:
+            return max(scores, key=scores.get)
+        return "general"
+
+    def _extract_entities(self, message: str) -> Dict[str, Any]:
+        """Extract entities from the message using OpenAI or fallback to regex"""
+        if self.use_openai and self.openai_client:
+            try:
+                response = self.openai_client.chat.completions.create(
+                    model="gpt-3.5-turbo",
+                    messages=[
+                        {"role": "system", "content": "Extract restaurant-related entities from the user message. Return as JSON with keys: restaurant_name, date, time, party_size, cuisine, location, special_requests"},
+                        {"role": "user", "content": message}
+                    ],
+                    temperature=0.1
+                )
+                
+                entities = json.loads(response.choices[0].message.content)
+                return entities
+            except:
+                # Fallback to simple regex extraction
+                return self._simple_entity_extraction(message)
+        else:
+            # Use simple regex extraction when OpenAI is not available
+            return self._simple_entity_extraction(message)
+
+    def _simple_entity_extraction(self, message: str) -> Dict[str, Any]:
+        """Simple regex-based entity extraction as fallback"""
+        entities = {}
+        
+        # Extract party size
+        party_match = re.search(r'(\d+)\s*(?:people|person|party)', message.lower())
+        if party_match:
+            entities['party_size'] = int(party_match.group(1))
+        
+        # Extract time
+        time_match = re.search(r'(\d{1,2}):?(\d{2})?\s*(am|pm)?', message.lower())
+        if time_match:
+            entities['time'] = time_match.group(0)
+        
+        # Extract date
+        date_match = re.search(r'(friday|saturday|sunday|monday|tuesday|wednesday|thursday)', message.lower())
+        if date_match:
+            entities['date'] = date_match.group(1)
+        
+        return entities
+
+    async def _handle_reservation_search(self, message: str, entities: Dict, context: Optional[Dict]) -> Dict[str, Any]:
+        """Handle reservation search requests"""
+        try:
+            # Search for reservations
+            reservations = await self.reservation_service.search_availability(
+                restaurant_name=entities.get('restaurant_name'),
+                date=entities.get('date'),
+                time=entities.get('time'),
+                party_size=entities.get('party_size'),
+                cuisine=entities.get('cuisine'),
+                location=entities.get('location')
+            )
+            
+            # Generate response using AI
+            response = await self._generate_ai_response(
+                message, 
+                "reservation_search", 
+                {"reservations": reservations}
+            )
+            
+            suggestions = [
+                "Book a reservation",
+                "Show me more options",
+                "Call the restaurant directly",
+                "Compare with other restaurants"
+            ]
+            
+            return {
+                "response": response,
+                "suggestions": suggestions,
+                "data": {"reservations": reservations}
+            }
+            
+        except Exception as e:
+            return {
+                "response": f"I encountered an error while searching for reservations: {str(e)}",
+                "suggestions": ["Try again", "Search for a different time", "Call the restaurant directly"],
+                "data": None
+            }
+
+    async def _handle_menu_request(self, message: str, entities: Dict, context: Optional[Dict]) -> Dict[str, Any]:
+        """Handle menu-related requests"""
+        try:
+            restaurant_name = entities.get('restaurant_name')
+            
+            if not restaurant_name:
+                return {
+                    "response": "Which restaurant's menu would you like to see?",
+                    "suggestions": ["Bella Italia", "Trattoria Roma", "Pasta Palace"],
+                    "data": None
+                }
+            
+            # Get menu
+            menu = await self.menu_service.get_menu(restaurant_name, "standardized")
+            
+            # Generate response
+            response = await self._generate_ai_response(
+                message, 
+                "menu_request", 
+                {"menu": menu, "restaurant_name": restaurant_name}
+            )
+            
+            suggestions = [
+                "Compare with another restaurant",
+                "Show me the full menu",
+                "What are the most popular dishes?",
+                "Show me vegetarian options"
+            ]
+            
+            return {
+                "response": response,
+                "suggestions": suggestions,
+                "data": {"menu": menu, "restaurant_name": restaurant_name}
+            }
+            
+        except Exception as e:
+            return {
+                "response": f"I couldn't retrieve the menu: {str(e)}",
+                "suggestions": ["Try a different restaurant", "Call the restaurant", "Check their website"],
+                "data": None
+            }
+
+    async def _handle_restaurant_info(self, message: str, entities: Dict, context: Optional[Dict]) -> Dict[str, Any]:
+        """Handle restaurant information requests"""
+        try:
+            restaurant_name = entities.get('restaurant_name')
+            
+            if not restaurant_name:
+                return {
+                    "response": "Which restaurant would you like information about?",
+                    "suggestions": ["Bella Italia", "Trattoria Roma", "Pasta Palace"],
+                    "data": None
+                }
+            
+            # Enrich restaurant information
+            enriched_data = await self.enrichment_service.enrich_restaurant(
+                restaurant_name, 
+                ["eater", "yelp", "google"]
+            )
+            
+            # Generate response
+            response = await self._generate_ai_response(
+                message, 
+                "restaurant_info", 
+                {"enriched_data": enriched_data, "restaurant_name": restaurant_name}
+            )
+            
+            suggestions = [
+                "Show me reviews",
+                "Check availability",
+                "Show me the menu",
+                "Call the restaurant"
+            ]
+            
+            return {
+                "response": response,
+                "suggestions": suggestions,
+                "data": {"enriched_data": enriched_data, "restaurant_name": restaurant_name}
+            }
+            
+        except Exception as e:
+            return {
+                "response": f"I couldn't retrieve restaurant information: {str(e)}",
+                "suggestions": ["Try a different restaurant", "Search for reviews manually"],
+                "data": None
+            }
+
+    async def _handle_call_request(self, message: str, entities: Dict, context: Optional[Dict]) -> Dict[str, Any]:
+        """Handle restaurant call requests"""
+        try:
+            restaurant_name = entities.get('restaurant_name')
+            
+            if not restaurant_name:
+                return {
+                    "response": "Which restaurant would you like me to call?",
+                    "suggestions": ["Bella Italia", "Trattoria Roma", "Pasta Palace"],
+                    "data": None
+                }
+            
+            # For demo purposes, simulate a call
+            call_result = {
+                "status": "simulated",
+                "restaurant": restaurant_name,
+                "message": f"I'll call {restaurant_name} to check availability for you."
+            }
+            
+            response = await self._generate_ai_response(
+                message, 
+                "call_request", 
+                {"call_result": call_result, "restaurant_name": restaurant_name}
+            )
+            
+            suggestions = [
+                "Book the reservation",
+                "Try a different time",
+                "Check another restaurant",
+                "Show me the menu"
+            ]
+            
+            return {
+                "response": response,
+                "suggestions": suggestions,
+                "data": {"call_result": call_result, "restaurant_name": restaurant_name}
+            }
+            
+        except Exception as e:
+            return {
+                "response": f"I couldn't make the call: {str(e)}",
+                "suggestions": ["Try calling manually", "Check online availability"],
+                "data": None
+            }
+
+    async def _handle_general_query(self, message: str, context: Optional[Dict]) -> Dict[str, Any]:
+        """Handle general queries"""
+        response = await self._generate_ai_response(message, "general", {})
+        
+        suggestions = [
+            "Search for reservations",
+            "Show me restaurant menus",
+            "Get restaurant information",
+            "Call a restaurant"
+        ]
+        
+        return {
+            "response": response,
+            "suggestions": suggestions,
+            "data": None
+        }
+
+    async def _generate_ai_response(self, user_message: str, intent: str, data: Dict) -> str:
+        """Generate AI response based on intent and data"""
+        if self.use_openai and self.openai_client:
+            try:
+                system_prompt = self._get_system_prompt(intent)
+                
+                response = self.openai_client.chat.completions.create(
+                    model="gpt-3.5-turbo",
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": f"User message: {user_message}\nData: {json.dumps(data, indent=2)}"}
+                    ],
+                    temperature=0.7
+                )
+                
+                return response.choices[0].message.content
+                
+            except Exception as e:
+                return self._get_fallback_response(intent, data)
+        else:
+            return self._get_fallback_response(intent, data)
+    
+    def _get_fallback_response(self, intent: str, data: Dict) -> str:
+        """Get fallback response when OpenAI is not available"""
+        responses = {
+            "reservation_search": "I can help you find restaurant reservations! I'll search across multiple booking platforms to find the best available times for you.",
+            "menu_request": "I can show you restaurant menus in a standardized format, making it easy to compare dishes and prices across different restaurants.",
+            "restaurant_info": "I can enrich restaurant information by gathering reviews, ratings, and details from multiple sources to give you comprehensive insights.",
+            "call_request": "I can help you call restaurants directly to check availability or make reservations. Just let me know which restaurant and when you'd like to dine.",
+            "general": "I'm your Restaurant Agent AI! I can help you with reservations, menus, restaurant information, and even calling restaurants. What would you like to do?"
+        }
+        
+        return responses.get(intent, responses["general"])
+
+    def _get_system_prompt(self, intent: str) -> str:
+        """Get appropriate system prompt based on intent"""
+        prompts = {
+            "reservation_search": """You are a helpful restaurant agent. The user is looking for reservations. 
+            Provide a friendly, helpful response about the available reservations. Include specific times, 
+            restaurant names, and booking options. Be conversational and helpful.""",
+            
+            "menu_request": """You are a helpful restaurant agent. The user is asking about restaurant menus. 
+            Provide a clear, organized response about the menu items, prices, and categories. 
+            Be descriptive and helpful in explaining the dishes.""",
+            
+            "restaurant_info": """You are a helpful restaurant agent. The user is asking about restaurant information. 
+            Provide comprehensive information about the restaurant including reviews, ratings, and details. 
+            Be informative and engaging.""",
+            
+            "call_request": """You are a helpful restaurant agent. The user wants to call a restaurant. 
+            Explain that you can help them call the restaurant to check availability or make a reservation. 
+            Be reassuring and helpful.""",
+            
+            "general": """You are a helpful restaurant agent. You can help users with reservations, menus, 
+            restaurant information, and calling restaurants. Be friendly, helpful, and guide them to the 
+            appropriate service."""
+        }
+        
+        return prompts.get(intent, prompts["general"])
