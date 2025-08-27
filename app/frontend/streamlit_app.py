@@ -7,9 +7,23 @@ import pandas as pd
 import plotly.express as px
 from typing import Dict, List, Any
 import os
-from dotenv import load_dotenv
+import logging
+from dotenv import load_dotenv, dotenv_values
+
+
+
+# Set up logger
+logger = logging.getLogger("streamlit_app")
+logger.setLevel(logging.INFO)
+handler = logging.StreamHandler()
+formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+handler.setFormatter(formatter)
+logger.addHandler(handler)
 
 load_dotenv()
+
+# logger.info("Environment variables loaded.")
+# logger.info(f"{dotenv_values()}")   
 
 # Configure the page
 st.set_page_config(
@@ -335,7 +349,7 @@ def main():
     st.subheader("Chat with Restaurant Agent")
     
     # Debug info (only shown in development)
-    if os.getenv("DEBUG", "False").lower() == "true":
+    if os.getenv("DEBUG", "True").lower() == "true":
         if st.checkbox("Show Debug Info"):
             st.write(f"Processing: {st.session_state.processing_input}")
             st.write(f"Last Input: {st.session_state.last_input}")
@@ -343,6 +357,7 @@ def main():
     
     # Display chat history
     for message in st.session_state.messages:
+        logger.info(message)
         display_chat_message(message['content'], message['is_user'])
     
     # Chat input

@@ -1,3 +1,4 @@
+import logging
 import openai
 import json
 import re
@@ -12,6 +13,13 @@ from app.services.enrichment_service import EnrichmentService
 from app.services.call_service import CallService
 
 load_dotenv()
+logger = logging.getLogger("agent_service")
+logger.setLevel(logging.INFO)
+handler = logging.StreamHandler()
+formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+handler.setFormatter(formatter)
+logger.addHandler(handler)
+
 
 class RestaurantAgent:
     def __init__(self):
@@ -54,13 +62,16 @@ class RestaurantAgent:
 
     async def process_message(self, message: str, user_id: Optional[str] = None, context: Optional[Dict] = None) -> Dict[str, Any]:
         """Main method to process user messages and determine appropriate actions"""
+        logger.info(f"Processing message: {message}")
         
         # Classify intent
         intent = self._classify_intent(message.lower())
+        logger.info(f"Classified intent: {intent}")
         
         # Extract entities
         entities = self._extract_entities(message)
-        
+        logger.info(f"Extracted entities: {entities}")
+
         # Process based on intent
         if intent == "reservation_search":
             return await self._handle_reservation_search(message, entities, context)
@@ -83,6 +94,7 @@ class RestaurantAgent:
         
         # Return the intent with highest score, or "general" if no clear intent
         max_score = max(scores.values())
+        logger.info(f"Intent scores: {scores}")
         if max_score > 0:
             return max(scores, key=scores.get)
         return "general"
@@ -132,6 +144,8 @@ class RestaurantAgent:
 
     async def _handle_reservation_search(self, message: str, entities: Dict, context: Optional[Dict]) -> Dict[str, Any]:
         """Handle reservation search requests"""
+
+        # Goal, for search_availability, hit resy integration only and return results.
         try:
             # Search for reservations
             reservations = await self.reservation_service.search_availability(
@@ -142,6 +156,8 @@ class RestaurantAgent:
                 cuisine=entities.get('cuisine'),
                 location=entities.get('location')
             )
+
+            logger.info(f"Found reservations: {reservations}")
             
             # Generate response using AI
             response = await self._generate_ai_response(

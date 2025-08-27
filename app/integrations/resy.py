@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 from typing import Dict, Any, List, Optional
 import requests
 import os
@@ -7,17 +8,42 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+logger = logging.getLogger("agent_service")
+logger.setLevel(logging.INFO)
+handler = logging.StreamHandler()
+formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+handler.setFormatter(formatter)
+logger.addHandler(handler)
+
 class ResyIntegration:
     def __init__(self):
         self.api_key = os.getenv("RESY_API_KEY")
-        self.base_url = "https://api.resy.com/v4"
+        self.auth_token = os.getenv("RESY_AUTH_TOKEN")
+        self.universal_auth = os.getenv("RESY_UNIVERSAL_AUTH")
+        self.base_url = "https://api.resy.com"
         self.session = requests.Session()
         
-        if self.api_key:
-            self.session.headers.update({
-                'Authorization': f'Bearer {self.api_key}',
-                'Content-Type': 'application/json'
-            })
+        # Set up headers based on the sample curl request
+        self.session.headers.update({
+            'accept': 'application/json, text/plain, */*',
+            'accept-language': 'en-US,en;q=0.9',
+            'authorization': f'ResyAPI api_key="{self.api_key}"' if self.api_key else None,
+            'cache-control': 'no-cache',
+            'content-type': 'application/json',
+            'origin': 'https://resy.com',
+            'referer': 'https://resy.com/',
+            'sec-fetch-dest': 'empty',
+            'sec-fetch-mode': 'cors',
+            'sec-fetch-site': 'same-site',
+            'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36',
+            'x-origin': 'https://resy.com'
+        })
+        
+        # Add auth headers if available
+        if self.auth_token:
+            self.session.headers['x-resy-auth-token'] = self.auth_token
+        if self.universal_auth:
+            self.session.headers['x-resy-universal-auth'] = self.universal_auth
 
     async def search_availability(
         self,
@@ -25,18 +51,60 @@ class ResyIntegration:
         date: str = None,
         time: str = None,
         party_size: int = 2,
-        location: Optional[str] = None
+        location: Optional[str] = None,
+        latitude: Optional[float] = None,
+        longitude: Optional[float] = None,
+        radius: int = 32200  # Default radius in meters (about 20 miles)
     ) -> List[Dict[str, Any]]:
         """Search for available reservations on Resy"""
         
         try:
-            # In a real implementation, this would call Resy's API
-            # For demo purposes, return mock data
-            return await self._mock_search_results(restaurant_name, date, time, party_size)
+            # Default to San Francisco coordinates if not provided
+            if latitude is None:
+                latitude = 37.7577
+            if longitude is None:
+                longitude = -122.4376
+                
+            # Default to tomorrow if no date provided
+            if not date:
+                from datetime import datetime, timedelta
+                date = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
             
+            # Construct the request payload based on the sample curl
+            payload = {
+                "availability": True,
+                "page": 1,
+                "per_page": 20,
+                "slot_filter": {
+                    "day": date,
+                    "party_size": party_size
+                },
+                "types": ["venue"],
+                "order_by": "availability",
+                "geo": {
+                    "latitude": latitude,
+                    "longitude": longitude,
+                    "radius": radius
+                },
+                "query": restaurant_name if restaurant_name else ""
+            }
+            
+            # Make the API request
+            url = f"{self.base_url}/3/venuesearch/search"
+            response = self.session.post(url, json=payload)
+            logger.info(f"Resy search request payload: {json.dumps(payload)}")
+            if response.status_code == 200:
+                data = response.json()
+                return self._format_search_results(data, date, party_size)
+            else:
+                logger.error(f"Resy API error: {response.status_code} - {response.text}")
+                # Fall back to mock data if API fails
+                return await self._mock_search_results(restaurant_name, date, time, party_size)
+        
         except Exception as e:
-            print(f"Error searching Resy: {str(e)}")
-            return []
+            logger.error(f"Error searching Resy: {str(e)}")
+            # Fall back to mock data if there's an exception
+            return await self._mock_search_results(restaurant_name, date, time, party_size)
 
     async def book_reservation(
         self,
@@ -101,6 +169,73 @@ class ResyIntegration:
             
         except Exception as e:
             return {"error": f"Could not get restaurant info: {str(e)}"}
+
+    def _format_search_results(self, data: Dict[str, Any], date: str, party_size: int) -> List[Dict[str, Any]]:
+        """Format Resy API response into standardized format"""
+        results = []
+        
+        if 'results' not in data:
+            return results
+            
+        venues = data.get('results', {}).get('venues', [])
+        
+        for venue in venues:
+            # Extract venue information
+            venue_id = venue.get('id', {}).get('resy')
+            name = venue.get('name', 'Unknown Restaurant')
+            location_name = venue.get('location', {}).get('name', '')
+            cuisine = venue.get('cuisine', {}).get('name', 'Unknown')
+            rating = venue.get('rating', 0)
+            
+            # Get availability slots
+            slots = venue.get('slots', [])
+            
+            if slots:
+                for slot in slots:
+                    result = {
+                        "platform": "resy",
+                        "restaurant": name,
+                        "restaurant_id": venue_id,
+                        "date": date,
+                        "time": slot.get('date', {}).get('start', ''),
+                        "party_size": party_size,
+                        "cuisine": cuisine,
+                        "rating": rating,
+                        "price_range": self._get_price_range(venue),
+                        "location": location_name,
+                        "available": True,
+                        "booking_url": f"https://resy.com/venues/{venue_id}",
+                        "slot_id": slot.get('config', {}).get('id'),
+                        "venue_data": venue  # Store full venue data for booking
+                    }
+                    results.append(result)
+            else:
+                # Include venue even if no slots available
+                result = {
+                    "platform": "resy",
+                    "restaurant": name,
+                    "restaurant_id": venue_id,
+                    "date": date,
+                    "time": None,
+                    "party_size": party_size,
+                    "cuisine": cuisine,
+                    "rating": rating,
+                    "price_range": self._get_price_range(venue),
+                    "location": location_name,
+                    "available": False,
+                    "booking_url": f"https://resy.com/venues/{venue_id}",
+                    "venue_data": venue
+                }
+                results.append(result)
+                
+        return results
+
+    def _get_price_range(self, venue: Dict[str, Any]) -> str:
+        """Extract price range from venue data"""
+        price_range = venue.get('price_range')
+        if price_range:
+            return '$' * price_range
+        return '$$'  # Default
 
     async def _mock_search_results(
         self,
