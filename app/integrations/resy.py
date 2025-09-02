@@ -242,7 +242,8 @@ class ResyIntegration:
         restaurant_name: Optional[str],
         date: str,
         time: str,
-        party_size: int
+        party_size: int,
+        location: Optional[str] = None
     ) -> List[Dict[str, Any]]:
         """Generate mock search results for demonstration"""
         
@@ -267,32 +268,91 @@ class ResyIntegration:
         
         results = []
         
-        # Mock restaurants (Resy typically has more upscale restaurants)
-        mock_restaurants = [
-            {
-                "name": "Pasta Palace",
-                "cuisine": "Italian",
-                "rating": 4.7,
-                "price_range": "$$$",
-                "location": "Uptown"
-            },
-            {
-                "name": "Bella Italia",
-                "cuisine": "Italian",
-                "rating": 4.5,
-                "price_range": "$$",
-                "location": "Downtown"
-            },
-            {
-                "name": "Steak House",
-                "cuisine": "American",
-                "rating": 4.6,
-                "price_range": "$$$",
-                "location": "Downtown"
-            }
-        ]
+        # Mock restaurants by location (Resy typically has more upscale restaurants)
+        mock_restaurants = {
+            "san francisco": [
+                {
+                    "name": "Atelier Crenn",
+                    "cuisine": "French",
+                    "rating": 4.9,
+                    "price_range": "$$$$",
+                    "location": "Pacific Heights"
+                },
+                {
+                    "name": "Benu",
+                    "cuisine": "Contemporary American",
+                    "rating": 4.8,
+                    "price_range": "$$$$",
+                    "location": "SoMa"
+                },
+                {
+                    "name": "Saison",
+                    "cuisine": "Contemporary American",
+                    "rating": 4.7,
+                    "price_range": "$$$$",
+                    "location": "SoMa"
+                },
+                {
+                    "name": "Acquerello",
+                    "cuisine": "Italian",
+                    "rating": 4.6,
+                    "price_range": "$$$",
+                    "location": "Nob Hill"
+                },
+                {
+                    "name": "Spruce",
+                    "cuisine": "New American",
+                    "rating": 4.5,
+                    "price_range": "$$$",
+                    "location": "Presidio Heights"
+                }
+            ],
+            "new york": [
+                {
+                    "name": "Pasta Palace",
+                    "cuisine": "Italian",
+                    "rating": 4.7,
+                    "price_range": "$$$",
+                    "location": "Uptown"
+                },
+                {
+                    "name": "Bella Italia",
+                    "cuisine": "Italian",
+                    "rating": 4.5,
+                    "price_range": "$$",
+                    "location": "Downtown"
+                },
+                {
+                    "name": "Steak House",
+                    "cuisine": "American",
+                    "rating": 4.6,
+                    "price_range": "$$$",
+                    "location": "Downtown"
+                }
+            ],
+            "default": [
+                {
+                    "name": "Upscale Bistro",
+                    "cuisine": "New American",
+                    "rating": 4.4,
+                    "price_range": "$$$",
+                    "location": "Downtown"
+                }
+            ]
+        }
         
-        for restaurant in mock_restaurants:
+        # Determine which restaurant list to use based on location
+        location_key = "default"
+        if location:
+            location_lower = location.lower()
+            if "san francisco" in location_lower or "sf" in location_lower:
+                location_key = "san francisco"
+            elif "new york" in location_lower or "nyc" in location_lower:
+                location_key = "new york"
+        
+        restaurants_to_use = mock_restaurants[location_key]
+        
+        for restaurant in restaurants_to_use:
             # Filter by restaurant name if specified
             if restaurant_name and restaurant_name.lower() not in restaurant["name"].lower():
                 continue
@@ -311,7 +371,7 @@ class ResyIntegration:
                     "price_range": restaurant["price_range"],
                     "location": restaurant["location"],
                     "available": True,
-                    "booking_url": f"https://resy.com/cities/nyc/{restaurant['name'].lower().replace(' ', '-')}",
+                    "booking_url": f"https://resy.com/cities/sf/{restaurant['name'].lower().replace(' ', '-')}" if location_key == "san francisco" else f"https://resy.com/cities/nyc/{restaurant['name'].lower().replace(' ', '-')}",
                     "price_estimate": self._estimate_price(restaurant["price_range"], party_size)
                 }
                 results.append(result)

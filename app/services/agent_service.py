@@ -49,7 +49,9 @@ class RestaurantAgent:
             ],
             "menu_request": [
                 r"menu", r"dish", r"food", r"pasta", r"steak", r"pizza", r"compare",
-                r"price", r"what.*serve", r"offer"
+                r"price", r"what.*serve", r"offer", r"pho", r"vietnamese", r"italian", 
+                r"chinese", r"japanese", r"mexican", r"indian", r"restaurant", r"restaurants",
+                r"show me", r"find", r"search for", r"what.*restaurants"
             ],
             "restaurant_info": [
                 r"info", r"about", r"review", r"rating", r"eater", r"yelp", r"google",
@@ -140,7 +142,83 @@ class RestaurantAgent:
         if date_match:
             entities['date'] = date_match.group(1)
         
+        # Extract cuisine types
+        cuisine_patterns = {
+            'pizza': r'\b(pizza|pizzeria|slice)\b',
+            'pho': r'\b(pho|vietnamese)\b',
+            'italian': r'\b(italian|pasta|trattoria)\b',
+            'chinese': r'\b(chinese|dim sum|szechuan|cantonese)\b',
+            'japanese': r'\b(japanese|sushi|ramen|izakaya)\b',
+            'mexican': r'\b(mexican|taco|burrito|enchilada)\b',
+            'indian': r'\b(indian|curry|tandoori|naan)\b'
+        }
+        
+        for cuisine, pattern in cuisine_patterns.items():
+            if re.search(pattern, message.lower()):
+                entities['cuisine'] = cuisine
+                break
+        
+        # Extract cities and locations
+        city_patterns = {
+            'san francisco': r'\b(san francisco|sf|frisco)\b',
+            'new york': r'\b(new york|nyc|ny|manhattan|brooklyn|queens)\b',
+            'los angeles': r'\b(los angeles|la|hollywood|venice)\b',
+            'chicago': r'\b(chicago|chi|loop|river north)\b'
+        }
+        
+        location_patterns = {
+            'tenderloin': r'\b(tenderloin|tl)\b',
+            'mission': r'\b(mission district|mission)\b',
+            'chinatown': r'\b(chinatown)\b',
+            'north beach': r'\b(north beach)\b',
+            'hayes valley': r'\b(hayes valley)\b',
+            'pacific heights': r'\b(pacific heights)\b',
+            'greenwich village': r'\b(greenwich village|west village)\b',
+            'east village': r'\b(east village)\b',
+            'carroll gardens': r'\b(carroll gardens)\b'
+        }
+        
+        # First check for cities
+        for city, pattern in city_patterns.items():
+            if re.search(pattern, message.lower()):
+                entities['city'] = city
+                break
+        
+        # Then check for specific neighborhoods/locations
+        for location, pattern in location_patterns.items():
+            if re.search(pattern, message.lower()):
+                entities['location'] = location
+                break
+        
+        # Extract restaurant names (simple pattern)
+        restaurant_match = re.search(r'(?:at|from|of)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*)', message)
+        if restaurant_match:
+            entities['restaurant_name'] = restaurant_match.group(1)
+        
         return entities
+
+    def _extract_city_from_location(self, location: Optional[str]) -> Optional[str]:
+        """Extract city from location if it's a city name"""
+        if not location:
+            return None
+        
+        location_lower = location.lower()
+        
+        # Map locations to cities
+        location_to_city = {
+            'tenderloin': 'san francisco',
+            'mission': 'san francisco',
+            'chinatown': 'san francisco',
+            'north beach': 'san francisco',
+            'hayes valley': 'san francisco',
+            'pacific heights': 'san francisco',
+            'greenwich village': 'new york',
+            'west village': 'new york',
+            'east village': 'new york',
+            'carroll gardens': 'new york'
+        }
+        
+        return location_to_city.get(location_lower)
 
     async def _handle_reservation_search(self, message: str, entities: Dict, context: Optional[Dict]) -> Dict[str, Any]:
         """Handle reservation search requests"""
@@ -190,16 +268,59 @@ class RestaurantAgent:
         """Handle menu-related requests"""
         try:
             restaurant_name = entities.get('restaurant_name')
+            cuisine = entities.get('cuisine')
+            location = entities.get('location')
             
+            # If no specific restaurant, search by cuisine and location
             if not restaurant_name:
+                if cuisine or location:
+                    # Search for menus by cuisine/location
+                    menus = await self.menu_service.search_menus(
+                        cuisine=cuisine,
+                        location=location,
+                        city=entities.get('city') or self._extract_city_from_location(location)
+                    )
+                    
+                    if menus:
+                        # Return first menu as example
+                        menu = menus[0]
+                        city_name = entities.get('city') or self._extract_city_from_location(location) or 'San Francisco'
+                        response = f"I found {len(menus)} restaurants with {cuisine or 'local'} cuisine in {city_name.title()}. Here's the menu for {menu['restaurant']}:"
+                        
+                        suggestions = [
+                            f"Show me more {cuisine or 'local'} restaurants",
+                            f"Show me the full menu for {menu['restaurant']}",
+                            "Search for a different cuisine",
+                            "Find restaurants in a different area"
+                        ]
+                        
+                        return {
+                            "response": response,
+                            "suggestions": suggestions,
+                            "data": {"menu": menu, "restaurant_name": menu['restaurant']}
+                        }
+                    else:
+                        return {
+                            "response": f"I couldn't find any {cuisine or 'local'} restaurants in {location or 'San Francisco'}. Try searching for a specific restaurant name.",
+                            "suggestions": ["Search for Italian restaurants", "Search for Chinese restaurants", "Search for Vietnamese restaurants"],
+                            "data": None
+                        }
+                else:
+                    return {
+                        "response": "Which restaurant's menu would you like to see? You can also ask for menus by cuisine type (e.g., 'Show me Pho restaurants in San Francisco').",
+                        "suggestions": ["Pho restaurants in San Francisco", "Italian restaurants", "Chinese restaurants", "Search by location"],
+                        "data": None
+                    }
+            
+            # Get specific restaurant menu
+            menu = await self.menu_service.get_restaurant_info(restaurant_name)
+            
+            if not menu:
                 return {
-                    "response": "Which restaurant's menu would you like to see?",
-                    "suggestions": ["Bella Italia", "Trattoria Roma", "Pasta Palace"],
+                    "response": f"I couldn't find a menu for {restaurant_name}. Try searching by cuisine type instead.",
+                    "suggestions": ["Pho restaurants in San Francisco", "Italian restaurants", "Chinese restaurants"],
                     "data": None
                 }
-            
-            # Get menu
-            menu = await self.menu_service.get_menu(restaurant_name, "standardized")
             
             # Generate response
             response = await self._generate_ai_response(
@@ -222,9 +343,10 @@ class RestaurantAgent:
             }
             
         except Exception as e:
+            logger.error(f"Error handling menu request: {e}")
             return {
                 "response": f"I couldn't retrieve the menu: {str(e)}",
-                "suggestions": ["Try a different restaurant", "Call the restaurant", "Check their website"],
+                "suggestions": ["Try a different restaurant", "Search by cuisine type", "Check their website"],
                 "data": None
             }
 
