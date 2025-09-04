@@ -22,3 +22,4 @@ aiofiles==23.2.1
 httpx==0.25.2
 lxml==4.9.3
 feedparser==6.0.10
+aiohttp==3.8.5

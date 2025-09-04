@@ -35,20 +35,23 @@ class YelpIntegration:
         price_range: Optional[str] = None,
         limit: int = 20,
         latitude: Optional[float] = None,
-        longitude: Optional[float] = None
+        longitude: Optional[float] = None,
+        radius: Optional[int] = None,
+        categories: Optional[str] = None,
+        sort_by: str = "best_match"
     ) -> List[Dict[str, Any]]:
         """Search for restaurants using Yelp Fusion API"""
         
         if not self.api_key:
             print("No Yelp API key available, falling back to mock data")
-            return await self._mock_search_results(term, location, cuisine, price_range, limit)
+            return await self._mock_search_results(term, location, cuisine, price_range, limit, radius=radius, latitude=latitude, longitude=longitude)
         
         try:
             # Build search parameters
             params = {
                 'term': term or 'restaurants',
                 'limit': min(limit, 50),  # Yelp max is 50
-                'sort_by': 'rating'
+                'sort_by': sort_by
             }
             
             # Add location parameters
@@ -58,21 +61,39 @@ class YelpIntegration:
             elif location:
                 params['location'] = location
             
-            # Add cuisine filter if specified
-            if cuisine:
-                params['term'] = f"{cuisine} {params['term']}"
+            # Add radius if specified (0 to 40000 meters)
+            if radius is not None:
+                params['radius'] = min(max(radius, 0), 40000)
             
-            # Add price filter
-            if price_range:
-                # Convert price range to Yelp format ($, $$, $$$, $$$$)
-                price_mapping = {
-                    '1': '$',
-                    '2': '$$', 
-                    '3': '$$$',
-                    '4': '$$$$'
+            # Add categories if specified (replaces cuisine)
+            if categories:
+                params['categories'] = categories
+            elif cuisine:
+                # Map common cuisine types to Yelp categories
+                cuisine_mapping = {
+                    'italian': 'italian',
+                    'chinese': 'chinese',
+                    'mexican': 'mexican',
+                    'japanese': 'japanese',
+                    'indian': 'indpak',
+                    'thai': 'thai',
+                    'french': 'french',
+                    'american': 'newamerican',
+                    'pizza': 'pizza',
+                    'sushi': 'sushi',
+                    'steakhouse': 'steak',
+                    'seafood': 'seafood'
                 }
-                if price_range in price_mapping:
-                    params['price'] = price_mapping[price_range]
+                if cuisine.lower() in cuisine_mapping:
+                    params['categories'] = cuisine_mapping[cuisine.lower()]
+            
+            # Add price filter (1,2,3,4 for $,$$,$$$,$$$$)
+            if price_range:
+                # Convert price range string to comma-separated list
+                if isinstance(price_range, str) and ',' in price_range:
+                    params['price'] = price_range
+                elif price_range in ['1', '2', '3', '4']:
+                    params['price'] = price_range
             
             # Make API call
             response = self.session.get(f"{self.base_url}/businesses/search", params=params)
@@ -83,9 +104,16 @@ class YelpIntegration:
             
             # Transform and enrich the results
             enriched_results = []
-            for business in businesses:
-                enriched_business = await self._enrich_business_data(business)
-                enriched_results.append(enriched_business)
+            for i, business in enumerate(businesses):
+                try:
+                    enriched_business = await self._enrich_business_data(business)
+                    enriched_results.append(enriched_business)
+                except Exception as e:
+                    print(f"Error enriching business {i}: {e}")
+                    print(f"Business data type: {type(business)}")
+                    print(f"Business data: {business}")
+                    # Add the raw business data if enrichment fails
+                    enriched_results.append(business)
             
             return enriched_results
             
@@ -350,6 +378,10 @@ class YelpIntegration:
     # Helper methods
     async def _enrich_business_data(self, business: Dict[str, Any]) -> Dict[str, Any]:
         """Enrich business data with additional information"""
+        if not isinstance(business, dict):
+            print(f"Warning: business is not a dict, it's {type(business)}: {business}")
+            return {}
+            
         return {
             "id": business.get('id'),
             "name": business.get('name'),
@@ -467,7 +499,8 @@ class YelpIntegration:
         location: Optional[str],
         cuisine: Optional[str],
         price_range: Optional[str],
-        limit: int
+        limit: int,
+        **kwargs  # Accept additional parameters like radius, latitude, etc.
     ) -> List[Dict[str, Any]]:
         """Generate mock search results for demonstration"""
         

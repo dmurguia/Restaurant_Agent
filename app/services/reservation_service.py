@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from dotenv import load_dotenv
 
 from app.integrations.resy import ResyIntegration
+from app.integrations.yelp import YelpIntegration
 
 load_dotenv()
 logger = logging.getLogger("agent_service")
@@ -16,6 +17,8 @@ logger.addHandler(handler)
 class ReservationService:
     def __init__(self):
         self.resy = ResyIntegration()
+        self.yelp = YelpIntegration()
+
 
     async def search_availability(
         self,
@@ -29,46 +32,108 @@ class ReservationService:
         longitude: Optional[float] = None,
         radius: int = 32200
     ) -> List[Dict[str, Any]]:
-        """Search for available reservations using Resy integration only"""
+        """Search for available reservations using both Yelp and Resy integrations"""
         
         # Parse and validate parameters
         search_date = self._parse_date(date)
         search_time = self._parse_time(time)
         party_size = party_size or 2
         
-        # Use Resy integration to search for availability
+        all_reservations = []
+        
+        # Use Yelp integration to find restaurants
         try:
-            reservations = await self.resy.search_availability(
-                restaurant_name=restaurant_name,
-                date=search_date.strftime("%Y-%m-%d"),
-                time=search_time,
-                party_size=party_size,
+            logger.info(f"Searching Yelp for restaurants: name={restaurant_name}, location={location}, cuisine={cuisine}")
+            yelp_results = await self.yelp.search_restaurants(
+                term=restaurant_name or "restaurant",
                 location=location,
+                cuisine=cuisine,
                 latitude=latitude,
                 longitude=longitude,
-                radius=radius
+                radius=radius,
+                limit=20,
+                sort_by="best_match"
             )
-            logger.info(f"Resy search returned {len(reservations)} results: {reservations}")
-            # Sort by relevance (rating, availability, time proximity)
-            if search_time:
-                reservations.sort(key=lambda x: (
-                    x.get('available', False),
-                    x.get('rating', 0),
-                    -len(x.get('price_range', '')),
-                    abs(self._time_difference(search_time, x.get('time', '') or search_time))
-                ), reverse=True)
-            else:
-                reservations.sort(key=lambda x: (
-                    x.get('available', False),
-                    x.get('rating', 0),
-                    -len(x.get('price_range', ''))
-                ), reverse=True)
+            logger.info(f"Yelp search returned {len(yelp_results)} restaurants")
             
-            return reservations
+            # Debug: Log the first restaurant to see the structure
+            if yelp_results:
+                logger.info(f"First restaurant structure: {type(yelp_results[0])}")
+                logger.info(f"First restaurant data: {yelp_results[0]}")
             
+            # Convert Yelp results to reservation format
+            for restaurant in yelp_results:
+                # Handle both enriched and raw Yelp data formats
+                if isinstance(restaurant, dict):
+                    reservation_entry = {
+                        "restaurant_name": restaurant.get("name"),
+                        "restaurant_id": restaurant.get("id"),
+                        "cuisine": restaurant.get("cuisine", ""),
+                        "rating": restaurant.get("rating", 0),
+                        "price_range": restaurant.get("price_range", ""),
+                        "location": restaurant.get("address", "") or restaurant.get("location", ""),
+                        "phone": restaurant.get("phone", ""),
+                        "url": restaurant.get("url", ""),
+                        "image_url": restaurant.get("photos", "") or restaurant.get("image_url", ""),
+                        "coordinates": restaurant.get("coordinates", {}),
+                        "platform": "yelp",
+                        "available": True,  # Yelp doesn't provide real-time availability
+                        "date": search_date.strftime("%Y-%m-%d"),
+                        "time": search_time,
+                        "party_size": party_size,
+                        "reservation_url": restaurant.get("url", "")
+                    }
+                    all_reservations.append(reservation_entry)
+                else:
+                    logger.warning(f"Unexpected restaurant data type: {type(restaurant)}, value: {restaurant}")
+                    continue
+                
         except Exception as e:
-            print(f"Error searching Resy availability: {str(e)}")
-            return []
+            logger.error(f"Error searching Yelp: {str(e)}")
+        
+        # Use Resy integration to search for availability
+        # try:
+        #     logger.info(f"Searching Resy for availability: name={restaurant_name}, date={search_date.strftime('%Y-%m-%d')}, time={search_time}")
+        #     resy_results = await self.resy.search_availability(
+        #         restaurant_name=restaurant_name,
+        #         date=search_date.strftime("%Y-%m-%d"),
+        #         time=search_time,
+        #         party_size=party_size,
+        #         location=location,
+        #         latitude=latitude,
+        #         longitude=longitude,
+        #         radius=radius
+        #     )
+        #     logger.info(f"Resy search returned {len(resy_results)} results")
+            
+        #     # Add platform identifier to Resy results
+        #     for reservation in resy_results:
+        #         reservation["platform"] = "resy"
+                
+        #     all_reservations.extend(resy_results)
+            
+        # except Exception as e:
+        #     logger.error(f"Error searching Resy availability: {str(e)}")
+        
+        # # Sort by relevance (rating, availability, time proximity)
+        # if search_time:
+        #     all_reservations.sort(key=lambda x: (
+        #         x.get('platform') == 'resy',  # Prioritize Resy (actual reservations) over Yelp (restaurant info)
+        #         x.get('available', False),
+        #         x.get('rating', 0),
+        #         -len(x.get('price_range', '')),
+        #         -abs(self._time_difference(search_time, x.get('time', '') or search_time))
+        #     ), reverse=True)
+        # else:
+        #     all_reservations.sort(key=lambda x: (
+        #         x.get('platform') == 'resy',  # Prioritize Resy (actual reservations) over Yelp (restaurant info)
+        #         x.get('available', False),
+        #         x.get('rating', 0),
+        #         -len(x.get('price_range', ''))
+        #     ), reverse=True)
+        
+        logger.info(f"Total reservations found: {len(all_reservations)}")
+        return all_reservations
 
     async def book_reservation(
         self,

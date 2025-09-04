@@ -19,7 +19,7 @@ class EnrichmentService:
         
         # Mock enriched data for demonstration
         self.mock_enriched_data = {
-            "Bella Italia": {
+            "Bella Italia": {   
                 "basic_info": {
                     "name": "Bella Italia",
                     "cuisine": "Italian",
