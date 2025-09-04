@@ -122,7 +122,7 @@ class EnrichmentService:
                     }
                 },
                 "reviews": {
-                    "yelp": {
+                    "HJ": {
                         "rating": 4.3,
                         "review_count": 156,
                         "top_reviews": [
@@ -210,24 +210,41 @@ class EnrichmentService:
         }
 
     async def _scrape_yelp(self, restaurant_name: str) -> Dict[str, Any]:
-        """Scrape restaurant information from Yelp"""
+        """Get restaurant information from Yelp API"""
         try:
-            # In a real implementation, you would use Yelp's API or scrape their website
-            # For demo purposes, return mock data
-            return {
-                "rating": 4.2,
-                "review_count": 150,
-                "top_reviews": [
-                    {
-                        "rating": 4,
-                        "text": f"Good food at {restaurant_name}",
-                        "date": "2023-11-01",
-                        "user": "Anonymous"
-                    }
-                ]
-            }
+            from app.integrations.yelp import YelpIntegration
+            
+            yelp = YelpIntegration()
+            
+            # Search for the restaurant by name
+            search_results = await yelp.search_restaurants(term=restaurant_name, limit=5)
+            
+            if search_results:
+                # Get the first (best) match
+                best_match = search_results[0]
+                
+                # Get detailed information including reviews
+                details = await yelp.get_restaurant_details(best_match['id'])
+                
+                return {
+                    "rating": details.get('rating', 0.0),
+                    "review_count": details.get('review_count', 0),
+                    "top_reviews": details.get('reviews', []),
+                    "price_range": details.get('price_range'),
+                    "hours": details.get('hours', {}),
+                    "address": details.get('address'),
+                    "phone": details.get('phone'),
+                    "yelp_url": details.get('yelp_url'),
+                    "photos": details.get('photos', []),
+                    "categories": details.get('categories', []),
+                    "is_open_now": details.get('is_open_now'),
+                    "transactions": details.get('transactions', [])
+                }
+            else:
+                return {"error": f"No Yelp results found for {restaurant_name}"}
+                
         except Exception as e:
-            return {"error": f"Could not scrape Yelp: {str(e)}"}
+            return {"error": f"Could not get Yelp data: {str(e)}"}
 
     async def _scrape_google(self, restaurant_name: str) -> Dict[str, Any]:
         """Scrape restaurant information from Google"""
