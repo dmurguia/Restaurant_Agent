@@ -97,6 +97,10 @@ class RestaurantAgent:
         # Return the intent with highest score, or "general" if no clear intent
         max_score = max(scores.values())
         logger.info(f"Intent scores: {scores}")
+        
+        # Print intent classification for debugging
+        print(f"Intent classification: {self.intent_patterns}")
+        
         if max_score > 0:
             return max(scores, key=scores.get)
         return "general"
@@ -108,7 +112,7 @@ class RestaurantAgent:
                 response = self.openai_client.chat.completions.create(
                     model="gpt-3.5-turbo",
                     messages=[
-                        {"role": "system", "content": "Extract restaurant-related entities from the user message. Return as JSON with keys: restaurant_name, date, time, party_size, cuisine, location, special_requests"},
+                        {"role": "system", "content": "Extract restaurant-related entities from the user message. Return as JSON with keys: restaurant_name, date, time, party_size, cuisineation, special_requests"},
                         {"role": "user", "content": message}
                     ],
                     temperature=0.1
@@ -150,7 +154,12 @@ class RestaurantAgent:
             'chinese': r'\b(chinese|dim sum|szechuan|cantonese)\b',
             'japanese': r'\b(japanese|sushi|ramen|izakaya)\b',
             'mexican': r'\b(mexican|taco|burrito|enchilada)\b',
-            'indian': r'\b(indian|curry|tandoori|naan)\b'
+            'indian': r'\b(indian|curry|tandoori|naan)\b',
+            'thai': r'\b(thai|thailand)\b',
+            'korean': r'\b(korean|korea)\b',
+            'french': r'\b(french|france)\b',
+            'american': r'\b(american|usa|burger|steak)\b',
+            'mediterranean': r'\b(mediterranean|greek|lebanese)\b'
         }
         
         for cuisine, pattern in cuisine_patterns.items():
@@ -190,10 +199,14 @@ class RestaurantAgent:
                 entities['location'] = location
                 break
         
-        # Extract restaurant names (simple pattern)
+        # Extract restaurant names (simple pattern) - but not if it's a cuisine type
         restaurant_match = re.search(r'(?:at|from|of)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*)', message)
         if restaurant_match:
-            entities['restaurant_name'] = restaurant_match.group(1)
+            potential_name = restaurant_match.group(1)
+            # Don't treat cuisine types as restaurant names
+            cuisine_indicators = ['restaurants', 'restaurant', 'food', 'cuisine', 'kitchen', 'cafe', 'diner']
+            if not any(indicator in potential_name.lower() for indicator in cuisine_indicators):
+                entities['restaurant_name'] = potential_name
         
         return entities
 

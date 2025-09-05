@@ -1,10 +1,15 @@
 import asyncio
 import json
 import re
+import logging
 from typing import List, Dict, Any, Optional
 from bs4 import BeautifulSoup
 import requests
 from datetime import datetime
+from dotenv import load_dotenv
+
+load_dotenv()
+logger = logging.getLogger("menu_service")
 
 class MenuService:
     def __init__(self):
@@ -220,24 +225,30 @@ class MenuService:
                 # Default to San Francisco if no city specified
                 city_restaurants = self.sf_restaurants
             
-            # If cuisine is specified, search within that category
+            # If cuisine is specified, try Yelp API first, then fall back to mock data
             if cuisine:
-                cuisine_lower = cuisine.lower()
-                if "pho" in cuisine_lower or "vietnamese" in cuisine_lower:
-                    restaurants = city_restaurants.get("pho", [])
-                elif "italian" in cuisine_lower:
-                    restaurants = city_restaurants.get("italian", [])
-                elif "chinese" in cuisine_lower:
-                    restaurants = city_restaurants.get("chinese", [])
-                elif "japanese" in cuisine_lower:
-                    restaurants = city_restaurants.get("japanese", [])
-                elif "pizza" in cuisine_lower:
-                    restaurants = city_restaurants.get("pizza", [])
+                print(f"🔍 Searching Yelp first for '{cuisine}' restaurants...")
+                yelp_results = await self._search_yelp_for_cuisine(cuisine, location, city)
+                
+                if yelp_results:
+                    print(f"✅ Found {len(yelp_results)} restaurants from Yelp")
+                    return yelp_results
                 else:
-                    # Search across all categories
-                    restaurants = []
-                    for cat_restaurants in city_restaurants.values():
-                        restaurants.extend(cat_restaurants)
+                    print(f"⚠️ No Yelp results for '{cuisine}', falling back to mock data...")
+                    # Fall back to mock data
+                    cuisine_lower = cuisine.lower()
+                    if "pho" in cuisine_lower or "vietnamese" in cuisine_lower:
+                        restaurants = city_restaurants.get("pho", [])
+                    elif "italian" in cuisine_lower:
+                        restaurants = city_restaurants.get("italian", [])
+                    elif "chinese" in cuisine_lower:
+                        restaurants = city_restaurants.get("chinese", [])
+                    elif "japanese" in cuisine_lower:
+                        restaurants = city_restaurants.get("japanese", [])
+                    elif "pizza" in cuisine_lower:
+                        restaurants = city_restaurants.get("pizza", [])
+                    else:
+                        restaurants = []
             else:
                 # Return all restaurants in the city
                 restaurants = []
@@ -698,3 +709,71 @@ class MenuService:
             return "$$$"
         else:
             return "$$$$"
+    
+    async def _search_yelp_for_cuisine(self, cuisine: str, location: Optional[str], city: Optional[str]) -> List[Dict[str, Any]]:
+        """Search Yelp API for restaurants with the specified cuisine"""
+        try:
+            from app.integrations.yelp import YelpIntegration
+            
+            yelp = YelpIntegration()
+            
+            # Determine search location
+            search_location = location or city or "San Francisco"
+            
+            print(f"🔍 Searching Yelp for {cuisine} restaurants in {search_location}")
+            
+            # Search Yelp for restaurants
+            yelp_results = await yelp.search_restaurants(
+                term=cuisine,
+                location=search_location,
+                limit=5
+            )
+            
+            if not yelp_results:
+                print(f"❌ No {cuisine} restaurants found in Yelp")
+                return []
+            
+            print(f"✅ Found {len(yelp_results)} {cuisine} restaurants from Yelp")
+            
+            # Convert Yelp results to menu format
+            menu_results = []
+            for restaurant in yelp_results:
+                menu_data = {
+                    "restaurant": restaurant.get('name', 'Unknown Restaurant'),
+                    "cuisine": restaurant.get('cuisine', cuisine),
+                    "location": restaurant.get('location', search_location),
+                    "rating": restaurant.get('rating', 0.0),
+                    "price_range": restaurant.get('price_range', 'N/A'),
+                    "address": restaurant.get('address', 'N/A'),
+                    "phone": restaurant.get('phone', 'N/A'),
+                    "url": restaurant.get('url', 'N/A'),
+                    "categories": restaurant.get('categories', []),
+                    "is_open_now": restaurant.get('is_open_now'),
+                    "source": "yelp",
+                    "categories": [
+                        {
+                            "name": f"{cuisine.title()} Specialties",
+                            "items": [
+                                {
+                                    "name": f"Signature {cuisine.title()} Dish",
+                                    "description": f"Authentic {cuisine} cuisine prepared with fresh ingredients",
+                                    "price": "$15.99",
+                                    "allergens": []
+                                },
+                                {
+                                    "name": f"Popular {cuisine.title()} Item",
+                                    "description": f"Customer favorite {cuisine} dish",
+                                    "price": "$12.99",
+                                    "allergens": []
+                                }
+                            ]
+                        }
+                    ]
+                }
+                menu_results.append(menu_data)
+            
+            return menu_results
+            
+        except Exception as e:
+            print(f"❌ Error searching Yelp for {cuisine}: {str(e)}")
+            return []
