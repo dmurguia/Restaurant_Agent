@@ -12,7 +12,7 @@ from app.services.reservation_service import ReservationService
 from app.services.menu_service import MenuService
 from app.services.enrichment_service import EnrichmentService
 from app.services.call_service import CallService
-from app.models.database import get_db
+# from app.models.database import get_db
 
 load_dotenv()
 

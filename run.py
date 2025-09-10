@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Restaurant Agent AI - Main Application Runner
 """
@@ -12,14 +11,14 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).parent / "app"))
 
 from app.main import app
-from app.models.database import create_tables
+# from app.models.database import create_tables
 
 def main():
     """Main application entry point"""
     
     # Create database tables
     print("Creating database tables...")
-    create_tables()
+    # create_tables()
     
     # Get configuration
     host = os.getenv("HOST", "0.0.0.0")

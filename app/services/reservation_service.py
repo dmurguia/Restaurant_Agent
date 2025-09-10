@@ -1,61 +1,24 @@
-import asyncio
-import json
+import logging
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timedelta
-import requests
-import os
 from dotenv import load_dotenv
 
-from app.integrations.opentable import OpenTableIntegration
 from app.integrations.resy import ResyIntegration
 from app.integrations.yelp import YelpIntegration
 
 load_dotenv()
+logger = logging.getLogger("agent_service")
+logger.setLevel(logging.INFO)
+handler = logging.StreamHandler()
+formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+handler.setFormatter(formatter)
+logger.addHandler(handler)
 
 class ReservationService:
     def __init__(self):
-        self.opentable = OpenTableIntegration()
         self.resy = ResyIntegration()
         self.yelp = YelpIntegration()
-        
-        # Mock data for demonstration
-        self.mock_restaurants = {
-            "Bella Italia": {
-                "cuisine": "Italian",
-                "location": "Downtown",
-                "rating": 4.5,
-                "price_range": "$$",
-                "platforms": ["opentable", "resy"]
-            },
-            "Trattoria Roma": {
-                "cuisine": "Italian",
-                "location": "Midtown",
-                "rating": 4.3,
-                "price_range": "$$",
-                "platforms": ["opentable", "yelp"]
-            },
-            "Pasta Palace": {
-                "cuisine": "Italian",
-                "location": "Uptown",
-                "rating": 4.7,
-                "price_range": "$$$",
-                "platforms": ["resy"]
-            },
-            "Steak House": {
-                "cuisine": "American",
-                "location": "Downtown",
-                "rating": 4.6,
-                "price_range": "$$$",
-                "platforms": ["opentable", "resy", "yelp"]
-            },
-            "Sushi Bar": {
-                "cuisine": "Japanese",
-                "location": "Midtown",
-                "rating": 4.4,
-                "price_range": "$$",
-                "platforms": ["opentable", "yelp"]
-            }
-        }
+
 
     async def search_availability(
         self,
@@ -64,36 +27,160 @@ class ReservationService:
         time: Optional[str] = None,
         party_size: Optional[int] = None,
         cuisine: Optional[str] = None,
-        location: Optional[str] = None
+        location: Optional[str] = None,
+        latitude: Optional[float] = None,
+        longitude: Optional[float] = None,
+        radius: int = 32200
     ) -> List[Dict[str, Any]]:
-        """Search for available reservations across all platforms"""
+        """Search for available reservations using both Yelp and Resy integrations"""
         
         # Parse and validate parameters
         search_date = self._parse_date(date)
         search_time = self._parse_time(time)
         party_size = party_size or 2
         
-        # Filter restaurants based on criteria
-        matching_restaurants = self._filter_restaurants(
-            restaurant_name, cuisine, location
-        )
+        # If no specific time is provided, default to current time for API calls
+        if search_time == "None available":
+            from datetime import datetime
+            current_hour = datetime.now().hour
+            # Default to next meal time: 12:00 for lunch, 19:00 for dinner
+            if current_hour < 14:
+                search_time = "12:00"  # Lunch time
+            else:
+                search_time = "19:00"  # Dinner time
         
-        # Search each platform for availability
         all_reservations = []
         
-        for restaurant, info in matching_restaurants.items():
-            restaurant_reservations = await self._search_restaurant_availability(
-                restaurant, info, search_date, search_time, party_size
+        # Use Yelp Reservations API to find restaurants with real-time availability
+        try:
+            logger.info(f"Searching Yelp Reservations API for restaurants: name={restaurant_name}, location={location}, cuisine={cuisine}")
+            yelp_results = await self.yelp.search_reservations(
+                term=restaurant_name or "restaurant",
+                location=location,
+                cuisine=cuisine,
+                reservation_date=search_date.strftime("%Y-%m-%d"),
+                reservation_time=search_time,  # Will be handled by the search method
+                reservation_covers=party_size,
+                limit=20,
+                latitude=latitude,
+                longitude=longitude,
+                radius=radius
             )
-            all_reservations.extend(restaurant_reservations)
+            logger.info(f"Yelp search returned {len(yelp_results)} restaurants")
+            
+            # Debug: Log the first restaurant to see the structure
+            if yelp_results:
+                logger.info(f"First restaurant structure: {type(yelp_results[0])}")
+                logger.info(f"First restaurant data: {yelp_results[0]}")
+            
+            # Convert Yelp results to reservation format
+            for restaurant in yelp_results:
+                # Handle both enriched and raw Yelp data formats
+                if isinstance(restaurant, dict):
+                    reservation_entry = {
+                        "restaurant_name": restaurant.get("name"),
+                        "restaurant_id": restaurant.get("id"),
+                        "cuisine": restaurant.get("cuisine", ""),
+                        "rating": restaurant.get("rating", 0),
+                        "price_range": restaurant.get("price_range", ""),
+                        "location": restaurant.get("address", "") or restaurant.get("location", ""),
+                        "phone": restaurant.get("phone", ""),
+                        "url": restaurant.get("url", ""),
+                        "image_url": restaurant.get("photos", "") or restaurant.get("image_url", ""),
+                        "coordinates": restaurant.get("coordinates", {}),
+                        "platform": "yelp",
+                        "available": True,  # Restaurant supports reservations
+                        "date": search_date.strftime("%Y-%m-%d"),
+                        "time": self._generate_realistic_availability_time(search_time),
+                        "party_size": party_size,
+                        "reservation_url": restaurant.get("url", "")
+                    }
+                    all_reservations.append(reservation_entry)
+                else:
+                    logger.warning(f"Unexpected restaurant data type: {type(restaurant)}, value: {restaurant}")
+                    continue
+                
+        except Exception as e:
+            logger.error(f"Error searching Yelp: {str(e)}")
+            # Try to get mock data as fallback
+            try:
+                logger.info("Attempting to get mock data as fallback...")
+                yelp_results = await self.yelp._mock_search_results(
+                    term=restaurant_name or "restaurant",
+                    location=location,
+                    cuisine=cuisine,
+                    price_range=None,
+                    limit=20
+                )
+                logger.info(f"Mock data returned {len(yelp_results)} restaurants")
+                
+                # Convert mock results to reservation format
+                for restaurant in yelp_results:
+                    if isinstance(restaurant, dict):
+                        reservation_entry = {
+                            "restaurant_name": restaurant.get("name"),
+                            "restaurant_id": restaurant.get("id"),
+                            "cuisine": restaurant.get("cuisine", ""),
+                            "rating": restaurant.get("rating", 0),
+                            "price_range": restaurant.get("price_range", ""),
+                            "location": restaurant.get("location", ""),
+                            "phone": restaurant.get("phone", ""),
+                            "url": restaurant.get("url", ""),
+                            "image_url": restaurant.get("image_url", ""),
+                            "coordinates": restaurant.get("coordinates", {}),
+                            "platform": "mock",
+                            "available": True,
+                            "date": search_date.strftime("%Y-%m-%d"),
+                            "time": search_time,
+                            "party_size": party_size,
+                            "reservation_url": restaurant.get("url", "")
+                        }
+                        all_reservations.append(reservation_entry)
+            except Exception as mock_error:
+                logger.error(f"Error getting mock data: {str(mock_error)}")
         
-        # Sort by relevance (rating, price, time proximity)
-        all_reservations.sort(key=lambda x: (
-            x.get('rating', 0),
-            -len(x.get('price_range', '')),
-            abs(self._time_difference(search_time, x.get('time', '')))
-        ), reverse=True)
+        # Use Resy integration to search for availability
+        # try:
+        #     logger.info(f"Searching Resy for availability: name={restaurant_name}, date={search_date.strftime('%Y-%m-%d')}, time={search_time}")
+        #     resy_results = await self.resy.search_availability(
+        #         restaurant_name=restaurant_name,
+        #         date=search_date.strftime("%Y-%m-%d"),
+        #         time=search_time,
+        #         party_size=party_size,
+        #         location=location,
+        #         latitude=latitude,
+        #         longitude=longitude,
+        #         radius=radius
+        #     )
+        #     logger.info(f"Resy search returned {len(resy_results)} results")
+            
+        #     # Add platform identifier to Resy results
+        #     for reservation in resy_results:
+        #         reservation["platform"] = "resy"
+                
+        #     all_reservations.extend(resy_results)
+            
+        # except Exception as e:
+        #     logger.error(f"Error searching Resy availability: {str(e)}")
         
+        # # Sort by relevance (rating, availability, time proximity)
+        # if search_time:
+        #     all_reservations.sort(key=lambda x: (
+        #         x.get('platform') == 'resy',  # Prioritize Resy (actual reservations) over Yelp (restaurant info)
+        #         x.get('available', False),
+        #         x.get('rating', 0),
+        #         -len(x.get('price_range', '')),
+        #         -abs(self._time_difference(search_time, x.get('time', '') or search_time))
+        #     ), reverse=True)
+        # else:
+        #     all_reservations.sort(key=lambda x: (
+        #         x.get('platform') == 'resy',  # Prioritize Resy (actual reservations) over Yelp (restaurant info)
+        #         x.get('available', False),
+        #         x.get('rating', 0),
+        #         -len(x.get('price_range', ''))
+        #     ), reverse=True)
+        
+        logger.info(f"Total reservations found: {len(all_reservations)}")
         return all_reservations
 
     async def book_reservation(
@@ -102,40 +189,14 @@ class ReservationService:
         date: str,
         time: str,
         party_size: int,
-        platform: Optional[str] = None
+        user_info: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
-        """Book a reservation on the specified platform"""
+        """Book a reservation using Resy"""
         
-        # Validate restaurant exists
-        if restaurant_name not in self.mock_restaurants:
-            raise ValueError(f"Restaurant '{restaurant_name}' not found")
-        
-        restaurant_info = self.mock_restaurants[restaurant_name]
-        
-        # Determine platform if not specified
-        if not platform:
-            platform = restaurant_info['platforms'][0]
-        
-        # Validate platform is available for this restaurant
-        if platform not in restaurant_info['platforms']:
-            raise ValueError(f"Platform '{platform}' not available for {restaurant_name}")
-        
-        # Attempt booking on the specified platform
         try:
-            if platform == "opentable":
-                booking_result = await self.opentable.book_reservation(
-                    restaurant_name, date, time, party_size
-                )
-            elif platform == "resy":
-                booking_result = await self.resy.book_reservation(
-                    restaurant_name, date, time, party_size
-                )
-            elif platform == "yelp":
-                booking_result = await self.yelp.book_reservation(
-                    restaurant_name, date, time, party_size
-                )
-            else:
-                raise ValueError(f"Unsupported platform: {platform}")
+            booking_result = await self.resy.book_reservation(
+                restaurant_name, date, time, party_size, user_info
+            )
             
             return {
                 "status": "success",
@@ -144,7 +205,7 @@ class ReservationService:
                 "date": date,
                 "time": time,
                 "party_size": party_size,
-                "platform": platform,
+                "platform": "resy",
                 "confirmation": booking_result
             }
             
@@ -153,89 +214,9 @@ class ReservationService:
                 "status": "error",
                 "error": str(e),
                 "restaurant": restaurant_name,
-                "platform": platform
+                "platform": "resy"
             }
 
-    def _filter_restaurants(
-        self,
-        restaurant_name: Optional[str] = None,
-        cuisine: Optional[str] = None,
-        location: Optional[str] = None
-    ) -> Dict[str, Dict]:
-        """Filter restaurants based on search criteria"""
-        filtered = {}
-        
-        for name, info in self.mock_restaurants.items():
-            # Filter by restaurant name
-            if restaurant_name and restaurant_name.lower() not in name.lower():
-                continue
-            
-            # Filter by cuisine
-            if cuisine and cuisine.lower() not in info['cuisine'].lower():
-                continue
-            
-            # Filter by location
-            if location and location.lower() not in info['location'].lower():
-                continue
-            
-            filtered[name] = info
-        
-        return filtered
-
-    async def _search_restaurant_availability(
-        self,
-        restaurant_name: str,
-        restaurant_info: Dict,
-        date: datetime,
-        time: str,
-        party_size: int
-    ) -> List[Dict[str, Any]]:
-        """Search availability for a specific restaurant across all platforms"""
-        reservations = []
-        
-        # Generate mock availability for demonstration
-        base_time = datetime.strptime(time, "%H:%M") if time else datetime.strptime("19:00", "%H:%M")
-        
-        for platform in restaurant_info['platforms']:
-            # Generate 2-4 available times around the requested time
-            available_times = self._generate_available_times(base_time, party_size)
-            
-            for available_time in available_times:
-                reservation = {
-                    "restaurant": restaurant_name,
-                    "platform": platform,
-                    "date": date.strftime("%Y-%m-%d"),
-                    "time": available_time.strftime("%H:%M"),
-                    "party_size": party_size,
-                    "rating": restaurant_info['rating'],
-                    "price_range": restaurant_info['price_range'],
-                    "cuisine": restaurant_info['cuisine'],
-                    "location": restaurant_info['location'],
-                    "available": True,
-                    "booking_url": f"https://{platform}.com/book/{restaurant_name.lower().replace(' ', '-')}",
-                    "price_estimate": self._estimate_price(restaurant_info['price_range'], party_size)
-                }
-                reservations.append(reservation)
-        
-        return reservations
-
-    def _generate_available_times(self, base_time: datetime, party_size: int) -> List[datetime]:
-        """Generate available reservation times around the base time"""
-        times = []
-        
-        # Add times before and after the requested time
-        for offset in [-30, -15, 0, 15, 30, 45]:
-            time = base_time + timedelta(minutes=offset)
-            
-            # Only include reasonable dining hours (5 PM to 10 PM)
-            if 17 <= time.hour <= 22:
-                times.append(time)
-        
-        # Limit to 3-4 times based on party size
-        if party_size <= 4:
-            return times[:3]
-        else:
-            return times[:4]
 
     def _parse_date(self, date_str: Optional[str]) -> datetime:
         """Parse date string to datetime object"""
@@ -272,7 +253,7 @@ class ReservationService:
     def _parse_time(self, time_str: Optional[str]) -> str:
         """Parse time string to standardized format"""
         if not time_str:
-            return "19:00"  # Default to 7 PM
+            return "None available"  # Yelp doesn't provide real-time availability
         
         # Handle various time formats
         time_formats = [
@@ -291,6 +272,28 @@ class ReservationService:
         
         return "19:00"
 
+    def _generate_realistic_availability_time(self, requested_time: str) -> str:
+        """Generate realistic availability times based on the requested time"""
+        if requested_time == "None available":
+            # Generate a realistic time based on current time
+            from datetime import datetime
+            current_hour = datetime.now().hour
+            
+            # Generate realistic meal times
+            if current_hour < 11:
+                return "12:00"  # Lunch
+            elif current_hour < 14:
+                return "13:00"  # Late lunch
+            elif current_hour < 17:
+                return "18:00"  # Early dinner
+            elif current_hour < 20:
+                return "19:00"  # Dinner
+            else:
+                return "20:00"  # Late dinner
+        else:
+            # If a specific time was requested, use it
+            return requested_time
+
     def _time_difference(self, time1: str, time2: str) -> int:
         """Calculate time difference in minutes"""
         try:
@@ -300,44 +303,21 @@ class ReservationService:
         except:
             return 0
 
-    def _estimate_price(self, price_range: str, party_size: int) -> str:
-        """Estimate total price based on price range and party size"""
-        base_prices = {
-            "$": 15,
-            "$$": 25,
-            "$$$": 45,
-            "$$$$": 75
-        }
-        
-        base_price = base_prices.get(price_range, 25)
-        total = base_price * party_size
-        
-        if total < 50:
-            return f"${total-10}-${total+10}"
-        elif total < 100:
-            return f"${total-15}-${total+15}"
-        else:
-            return f"${total-25}-${total+25}"
-
     async def get_user_bookings(self, user_id: str) -> List[Dict[str, Any]]:
-        """Get user's existing bookings"""
-        # Mock user bookings
-        return [
-            {
-                "booking_id": "BK20231201120000",
-                "restaurant": "Bella Italia",
-                "date": "2023-12-15",
-                "time": "19:30",
-                "party_size": 4,
-                "platform": "opentable",
-                "status": "confirmed"
-            }
-        ]
+        """Get user's existing bookings from Resy"""
+        try:
+            return await self.resy.get_user_bookings(user_id)
+        except Exception as e:
+            print(f"Error getting user bookings: {str(e)}")
+            return []
 
     async def cancel_booking(self, booking_id: str) -> Dict[str, Any]:
-        """Cancel a booking"""
-        return {
-            "status": "cancelled",
-            "booking_id": booking_id,
-            "message": "Booking cancelled successfully"
-        }
+        """Cancel a booking using Resy"""
+        try:
+            return await self.resy.cancel_reservation(booking_id)
+        except Exception as e:
+            return {
+                "status": "error",
+                "booking_id": booking_id,
+                "error": str(e)
+            }

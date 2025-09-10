@@ -1,3 +1,4 @@
+import logging
 import openai
 import json
 import re
@@ -12,6 +13,13 @@ from app.services.enrichment_service import EnrichmentService
 from app.services.call_service import CallService
 
 load_dotenv()
+logger = logging.getLogger("agent_service")
+logger.setLevel(logging.INFO)
+handler = logging.StreamHandler()
+formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+handler.setFormatter(formatter)
+logger.addHandler(handler)
+
 
 class RestaurantAgent:
     def __init__(self):
@@ -41,7 +49,9 @@ class RestaurantAgent:
             ],
             "menu_request": [
                 r"menu", r"dish", r"food", r"pasta", r"steak", r"pizza", r"compare",
-                r"price", r"what.*serve", r"offer"
+                r"price", r"what.*serve", r"offer", r"pho", r"vietnamese", r"italian", 
+                r"chinese", r"japanese", r"mexican", r"indian", r"restaurant", r"restaurants",
+                r"show me", r"find", r"search for", r"what.*restaurants"
             ],
             "restaurant_info": [
                 r"info", r"about", r"review", r"rating", r"eater", r"yelp", r"google",
@@ -54,13 +64,16 @@ class RestaurantAgent:
 
     async def process_message(self, message: str, user_id: Optional[str] = None, context: Optional[Dict] = None) -> Dict[str, Any]:
         """Main method to process user messages and determine appropriate actions"""
+        logger.info(f"Processing message: {message}")
         
         # Classify intent
         intent = self._classify_intent(message.lower())
+        logger.info(f"Classified intent: {intent}")
         
         # Extract entities
         entities = self._extract_entities(message)
-        
+        logger.info(f"Extracted entities: {entities}")
+
         # Process based on intent
         if intent == "reservation_search":
             return await self._handle_reservation_search(message, entities, context)
@@ -83,6 +96,11 @@ class RestaurantAgent:
         
         # Return the intent with highest score, or "general" if no clear intent
         max_score = max(scores.values())
+        logger.info(f"Intent scores: {scores}")
+        
+        # Print intent classification for debugging
+        print(f"Intent classification: {self.intent_patterns}")
+        
         if max_score > 0:
             return max(scores, key=scores.get)
         return "general"
@@ -94,7 +112,7 @@ class RestaurantAgent:
                 response = self.openai_client.chat.completions.create(
                     model="gpt-3.5-turbo",
                     messages=[
-                        {"role": "system", "content": "Extract restaurant-related entities from the user message. Return as JSON with keys: restaurant_name, date, time, party_size, cuisine, location, special_requests"},
+                        {"role": "system", "content": "Extract restaurant-related entities from the user message. Return as JSON with keys: restaurant_name, date, time, party_size, cuisineation, special_requests"},
                         {"role": "user", "content": message}
                     ],
                     temperature=0.1
@@ -128,10 +146,110 @@ class RestaurantAgent:
         if date_match:
             entities['date'] = date_match.group(1)
         
+        # Extract cuisine types
+        cuisine_patterns = {
+            'pizza': r'\b(pizza|pizzeria|slice)\b',
+            'pho': r'\b(pho|vietnamese)\b',
+            'italian': r'\b(italian|pasta|trattoria)\b',
+            'chinese': r'\b(chinese|dim sum|szechuan|cantonese)\b',
+            'japanese': r'\b(japanese|sushi|ramen|izakaya)\b',
+            'mexican': r'\b(mexican|taco|burrito|enchilada)\b',
+            'indian': r'\b(indian|curry|tandoori|naan)\b',
+            'thai': r'\b(thai|thailand)\b',
+            'korean': r'\b(korean|korea)\b',
+            'french': r'\b(french|france)\b',
+            'american': r'\b(american|usa|burger|steak)\b',
+            'mediterranean': r'\b(mediterranean|greek|lebanese)\b'
+        }
+        
+        for cuisine, pattern in cuisine_patterns.items():
+            if re.search(pattern, message.lower()):
+                entities['cuisine'] = cuisine
+                break
+        
+        # Extract cities and locations
+        city_patterns = {
+            'san francisco': r'\b(san francisco|sf|frisco)\b',
+            'new york': r'\b(new york|nyc|ny|manhattan|brooklyn|queens)\b',
+            'los angeles': r'\b(los angeles|la|hollywood|venice)\b',
+            'chicago': r'\b(chicago|chi|loop|river north)\b',
+            'el paso': r'\b(el paso)\b',
+            'austin': r'\b(austin)\b',
+            'houston': r'\b(houston)\b',
+            'dallas': r'\b(dallas)\b',
+            'miami': r'\b(miami)\b',
+            'seattle': r'\b(seattle)\b',
+            'portland': r'\b(portland)\b',
+            'denver': r'\b(denver)\b',
+            'phoenix': r'\b(phoenix)\b',
+            'las vegas': r'\b(las vegas|vegas)\b',
+            'atlanta': r'\b(atlanta)\b',
+            'boston': r'\b(boston)\b',
+            'washington': r'\b(washington|dc|washington dc)\b'
+        }
+        
+        location_patterns = {
+            'tenderloin': r'\b(tenderloin|tl)\b',
+            'mission': r'\b(mission district|mission)\b',
+            'chinatown': r'\b(chinatown)\b',
+            'north beach': r'\b(north beach)\b',
+            'hayes valley': r'\b(hayes valley)\b',
+            'pacific heights': r'\b(pacific heights)\b',
+            'greenwich village': r'\b(greenwich village|west village)\b',
+            'east village': r'\b(east village)\b',
+            'carroll gardens': r'\b(carroll gardens)\b'
+        }
+        
+        # First check for cities
+        for city, pattern in city_patterns.items():
+            if re.search(pattern, message.lower()):
+                entities['city'] = city
+                break
+        
+        # Then check for specific neighborhoods/locations
+        for location, pattern in location_patterns.items():
+            if re.search(pattern, message.lower()):
+                entities['location'] = location
+                break
+        
+        # Extract restaurant names (simple pattern) - but not if it's a cuisine type
+        restaurant_match = re.search(r'(?:at|from|of)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*)', message)
+        if restaurant_match:
+            potential_name = restaurant_match.group(1)
+            # Don't treat cuisine types as restaurant names
+            cuisine_indicators = ['restaurants', 'restaurant', 'food', 'cuisine', 'kitchen', 'cafe', 'diner']
+            if not any(indicator in potential_name.lower() for indicator in cuisine_indicators):
+                entities['restaurant_name'] = potential_name
+        
         return entities
+
+    def _extract_city_from_location(self, location: Optional[str]) -> Optional[str]:
+        """Extract city from location if it's a city name"""
+        if not location:
+            return None
+        
+        location_lower = location.lower()
+        
+        # Map locations to cities
+        location_to_city = {
+            'tenderloin': 'san francisco',
+            'mission': 'san francisco',
+            'chinatown': 'san francisco',
+            'north beach': 'san francisco',
+            'hayes valley': 'san francisco',
+            'pacific heights': 'san francisco',
+            'greenwich village': 'new york',
+            'west village': 'new york',
+            'east village': 'new york',
+            'carroll gardens': 'new york'
+        }
+        
+        return location_to_city.get(location_lower)
 
     async def _handle_reservation_search(self, message: str, entities: Dict, context: Optional[Dict]) -> Dict[str, Any]:
         """Handle reservation search requests"""
+
+        # Goal, for search_availability, hit resy integration only and return results.
         try:
             # Search for reservations
             reservations = await self.reservation_service.search_availability(
@@ -140,14 +258,56 @@ class RestaurantAgent:
                 time=entities.get('time'),
                 party_size=entities.get('party_size'),
                 cuisine=entities.get('cuisine'),
-                location=entities.get('location')
+                location=entities.get('location') or entities.get('city')
             )
+
+            logger.info(f"Found reservations: {reservations}")
+            
+            # Handle case when no reservations are found
+            if not reservations or len(reservations) == 0:
+                cuisine = entities.get('cuisine', 'restaurants')
+                location = entities.get('location', 'San Francisco')
+                
+                response = f"I apologize, but I couldn't find any available {cuisine} restaurants in {location} at the moment. This might be due to high demand or API limitations. Please try:\n\n• Searching for a different cuisine type\n• Trying a different location or neighborhood\n• Calling restaurants directly to check availability\n• Searching during different times"
+                
+                return {
+                    "response": response,
+                    "suggestions": [
+                        "Try Italian restaurants",
+                        "Search in a different area", 
+                        "Call restaurants directly",
+                        "Try a different time"
+                    ],
+                    "data": {"reservations": []}
+                }
+            
+            # Prepare structured data for AI response
+            restaurant_summary = []
+            for res in reservations[:10]:  # Limit to top 10 for AI processing
+                restaurant_summary.append({
+                    "name": res.get("restaurant_name", "Unknown"),
+                    "cuisine": res.get("cuisine", "Unknown"),
+                    "rating": res.get("rating", 0),
+                    "price_range": res.get("price_range", "Unknown"),
+                    "location": res.get("location", "Unknown"),
+                    "platform": res.get("platform", "Unknown")
+                })
             
             # Generate response using AI
             response = await self._generate_ai_response(
                 message, 
                 "reservation_search", 
-                {"reservations": reservations}
+                {
+                    "restaurants": restaurant_summary,
+                    "total_count": len(reservations),
+                    "search_criteria": {
+                        "cuisine": entities.get('cuisine'),
+                        "location": entities.get('location'),
+                        "date": entities.get('date'),
+                        "time": entities.get('time'),
+                        "party_size": entities.get('party_size')
+                    }
+                }
             )
             
             suggestions = [
@@ -174,16 +334,59 @@ class RestaurantAgent:
         """Handle menu-related requests"""
         try:
             restaurant_name = entities.get('restaurant_name')
+            cuisine = entities.get('cuisine')
+            location = entities.get('location')
             
+            # If no specific restaurant, search by cuisine and location
             if not restaurant_name:
+                if cuisine or location:
+                    # Search for menus by cuisine/location
+                    menus = await self.menu_service.search_menus(
+                        cuisine=cuisine,
+                        location=location,
+                        city=entities.get('city') or self._extract_city_from_location(location)
+                    )
+                    
+                    if menus:
+                        # Return first menu as example
+                        menu = menus[0]
+                        city_name = entities.get('city') or self._extract_city_from_location(location) or 'San Francisco'
+                        response = f"I found {len(menus)} restaurants with {cuisine or 'local'} cuisine in {city_name.title()}. Here's the menu for {menu['restaurant']}:"
+                        
+                        suggestions = [
+                            f"Show me more {cuisine or 'local'} restaurants",
+                            f"Show me the full menu for {menu['restaurant']}",
+                            "Search for a different cuisine",
+                            "Find restaurants in a different area"
+                        ]
+                        
+                        return {
+                            "response": response,
+                            "suggestions": suggestions,
+                            "data": {"menu": menu, "restaurant_name": menu['restaurant']}
+                        }
+                    else:
+                        return {
+                            "response": f"I couldn't find any {cuisine or 'local'} restaurants in {location or 'San Francisco'}. Try searching for a specific restaurant name.",
+                            "suggestions": ["Search for Italian restaurants", "Search for Chinese restaurants", "Search for Vietnamese restaurants"],
+                            "data": None
+                        }
+                else:
+                    return {
+                        "response": "Which restaurant's menu would you like to see? You can also ask for menus by cuisine type (e.g., 'Show me Pho restaurants in San Francisco').",
+                        "suggestions": ["Pho restaurants in San Francisco", "Italian restaurants", "Chinese restaurants", "Search by location"],
+                        "data": None
+                    }
+            
+            # Get specific restaurant menu
+            menu = await self.menu_service.get_restaurant_info(restaurant_name)
+            
+            if not menu:
                 return {
-                    "response": "Which restaurant's menu would you like to see?",
-                    "suggestions": ["Bella Italia", "Trattoria Roma", "Pasta Palace"],
+                    "response": f"I couldn't find a menu for {restaurant_name}. Try searching by cuisine type instead.",
+                    "suggestions": ["Pho restaurants in San Francisco", "Italian restaurants", "Chinese restaurants"],
                     "data": None
                 }
-            
-            # Get menu
-            menu = await self.menu_service.get_menu(restaurant_name, "standardized")
             
             # Generate response
             response = await self._generate_ai_response(
@@ -206,9 +409,10 @@ class RestaurantAgent:
             }
             
         except Exception as e:
+            logger.error(f"Error handling menu request: {e}")
             return {
                 "response": f"I couldn't retrieve the menu: {str(e)}",
-                "suggestions": ["Try a different restaurant", "Call the restaurant", "Check their website"],
+                "suggestions": ["Try a different restaurant", "Search by cuisine type", "Check their website"],
                 "data": None
             }
 
@@ -325,6 +529,10 @@ class RestaurantAgent:
             try:
                 system_prompt = self._get_system_prompt(intent)
                 
+                # Handle empty data gracefully
+                if not data or (isinstance(data, dict) and not data.get('restaurants', [])):
+                    return self._get_fallback_response(intent, data)
+                
                 response = self.openai_client.chat.completions.create(
                     model="gpt-3.5-turbo",
                     messages=[
@@ -337,15 +545,24 @@ class RestaurantAgent:
                 return response.choices[0].message.content
                 
             except Exception as e:
+                logger.error(f"Error generating AI response: {e}")
                 return self._get_fallback_response(intent, data)
         else:
             return self._get_fallback_response(intent, data)
     
     def _get_fallback_response(self, intent: str, data: Dict) -> str:
         """Get fallback response when OpenAI is not available"""
+        # Check if we have restaurant data
+        has_restaurants = data and isinstance(data, dict) and data.get('restaurants', [])
+        
+        if intent == "reservation_search":
+            if has_restaurants:
+                return "I found several great restaurants that match your criteria! Here are some standout options with excellent ratings and unique offerings. Check out the restaurant cards below to see available reservation times and book your table."
+            else:
+                return "I apologize, but I couldn't find any available restaurants matching your criteria at the moment. Please try searching for a different cuisine type or location, or call restaurants directly to check availability."
+        
         responses = {
-            "reservation_search": "I can help you find restaurant reservations! I'll search across multiple booking platforms to find the best available times for you.",
-            "menu_request": "I can show you restaurant menus in a standardized format, making it easy to compare dishes and prices across different restaurants.",
+            "menu_request": "Here's the menu you requested! You can see all the dishes, prices, and dietary information in the menu display below.",
             "restaurant_info": "I can enrich restaurant information by gathering reviews, ratings, and details from multiple sources to give you comprehensive insights.",
             "call_request": "I can help you call restaurants directly to check availability or make reservations. Just let me know which restaurant and when you'd like to dine.",
             "general": "I'm your Restaurant Agent AI! I can help you with reservations, menus, restaurant information, and even calling restaurants. What would you like to do?"
@@ -357,12 +574,29 @@ class RestaurantAgent:
         """Get appropriate system prompt based on intent"""
         prompts = {
             "reservation_search": """You are a helpful restaurant agent. The user is looking for reservations. 
-            Provide a friendly, helpful response about the available reservations. Include specific times, 
-            restaurant names, and booking options. Be conversational and helpful.""",
+            Format your response as clean bullet points with ONE bullet per restaurant:
+            
+            • Start with a brief introduction about the search results
+            • Then create ONE bullet point for each restaurant (3-5 restaurants max) in this format:
+              • **Restaurant Name** - Brief one-liner description of what makes it special (cuisine, atmosphere, signature dish, or unique feature). Rating: X.X stars, Price: $X
+            
+            DO NOT include:
+            - Full addresses (just mention neighborhood/area if relevant)
+            - Repetitive cuisine information
+            - Sub-bullets or nested formatting
+            - Specific reservation times
+            
+            DO include:
+            - One compelling reason to visit each restaurant
+            - Rating and price range
+            - What makes each place unique or special
+            
+            End with a note that detailed reservation times and booking options are available in the restaurant cards below.""",
             
             "menu_request": """You are a helpful restaurant agent. The user is asking about restaurant menus. 
-            Provide a clear, organized response about the menu items, prices, and categories. 
-            Be descriptive and helpful in explaining the dishes.""",
+            Provide a brief, friendly response that introduces the restaurant and mentions that the full menu 
+            is displayed below. Be conversational and helpful, but keep the text response concise since 
+            the detailed menu will be shown in the menu display component.""",
             
             "restaurant_info": """You are a helpful restaurant agent. The user is asking about restaurant information. 
             Provide comprehensive information about the restaurant including reviews, ratings, and details. 
@@ -373,8 +607,8 @@ class RestaurantAgent:
             Be reassuring and helpful.""",
             
             "general": """You are a helpful restaurant agent. You can help users with reservations, menus, 
-            restaurant information, and calling restaurants. Be friendly, helpful, and guide them to the 
-            appropriate service."""
+            restaurant information, and calling restaurants. Be friendly, helpful, and concise in your responses. 
+            Guide users to the appropriate service without being overly verbose."""
         }
         
         return prompts.get(intent, prompts["general"])
