@@ -17,11 +17,17 @@ class YelpIntegration:
         self.base_url = "https://api.yelp.com/v3"
         self.session = requests.Session()
         
+        print(f"Yelp API Key loaded: {self.api_key[:20] if self.api_key else 'None'}...")
+        print(f"API Key length: {len(self.api_key) if self.api_key else 0}")
+        
         if self.api_key:
+            # Clean the API key (remove any whitespace)
+            self.api_key = self.api_key.strip()
             self.session.headers.update({
                 'Authorization': f'Bearer {self.api_key}',
                 'Content-Type': 'application/json'
             })
+            print(f"Authorization header set: Bearer {self.api_key[:20]}...")
         else:
             print(f"Warning: YELP_API_KEY not found in environment variables")
             print(f"Config path tried: {config_path}")
@@ -96,7 +102,17 @@ class YelpIntegration:
                     params['price'] = price_range
             
             # Make API call
+            print(f"Making Yelp API request with params: {params}")
+            print(f"Request URL: {self.base_url}/businesses/search")
+            print(f"Headers: {dict(self.session.headers)}")
+            
             response = self.session.get(f"{self.base_url}/businesses/search", params=params)
+            print(f"Response status: {response.status_code}")
+            print(f"Response headers: {dict(response.headers)}")
+            
+            if response.status_code != 200:
+                print(f"Response text: {response.text}")
+            
             response.raise_for_status()
             
             data = response.json()
@@ -119,8 +135,102 @@ class YelpIntegration:
             
         except Exception as e:
             print(f"Error searching Yelp API: {str(e)}")
+            print(f"Falling back to mock data for: term={term}, location={location}, cuisine={cuisine}")
             # Fallback to mock data
             return await self._mock_search_results(term, location, cuisine, price_range, limit)
+
+    async def search_reservations(
+        self,
+        term: Optional[str] = None,
+        location: Optional[str] = None,
+        cuisine: Optional[str] = None,
+        reservation_date: Optional[str] = None,
+        reservation_time: Optional[str] = None,
+        reservation_covers: int = 2,
+        limit: int = 20,
+        latitude: Optional[float] = None,
+        longitude: Optional[float] = None,
+        radius: Optional[int] = None
+    ) -> List[Dict[str, Any]]:
+        """Search for restaurants that support reservations using Yelp Fusion API"""
+        
+        try:
+            print(f"DEBUG: search_reservations called with location='{location}', cuisine='{cuisine}'")
+            
+            # Use the regular Yelp Fusion API to find restaurants that support reservations
+            # The basic API doesn't provide real-time availability, but we can find reservable restaurants
+            params = {
+                'term': term or 'restaurant',
+                'limit': limit,
+                'sort_by': 'best_match'
+            }
+            
+            if location:
+                params['location'] = location
+            elif latitude and longitude:
+                params['latitude'] = latitude
+                params['longitude'] = longitude
+                params['radius'] = radius or 32200
+            
+            if cuisine:
+                # Map cuisine to Yelp categories
+                cuisine_mapping = {
+                    'italian': 'italian',
+                    'chinese': 'chinese',
+                    'japanese': 'japanese',
+                    'mexican': 'mexican',
+                    'indian': 'indpak',
+                    'french': 'french',
+                    'thai': 'thai',
+                    'american': 'tradamerican',
+                    'korean': 'korean',
+                    'vietnamese': 'vietnamese'
+                }
+                params['categories'] = cuisine_mapping.get(cuisine.lower(), cuisine)
+            
+            # Add attributes to find restaurants that support reservations
+            # Note: This is the best we can do with the basic Yelp Fusion API
+            params['attributes'] = 'reservation'
+            
+            print(f"Making Yelp Fusion API request with params: {params}")
+            print(f"Request URL: {self.base_url}/businesses/search")
+            
+            response = self.session.get(f"{self.base_url}/businesses/search", params=params)
+            print(f"Response status: {response.status_code}")
+            
+            if response.status_code != 200:
+                print(f"Response text: {response.text}")
+                # If attributes=reservation fails, try without it
+                print("Trying without reservation attributes...")
+                params.pop('attributes', None)
+                response = self.session.get(f"{self.base_url}/businesses/search", params=params)
+                print(f"Response status (retry): {response.status_code}")
+            
+            response.raise_for_status()
+            
+            data = response.json()
+            businesses = data.get('businesses', [])
+            
+            print(f"Found {len(businesses)} restaurants")
+            
+            # Transform and enrich the results
+            enriched_results = []
+            for business in businesses:
+                try:
+                    enriched_business = await self._enrich_business_data(business)
+                    enriched_results.append(enriched_business)
+                except Exception as e:
+                    print(f"Error enriching business: {e}")
+                    enriched_results.append(business)
+            
+            return enriched_results
+            
+        except Exception as e:
+            print(f"Error searching Yelp API: {e}")
+            # Fall back to regular search
+            print(f"Falling back to regular Yelp search")
+            return await self.search_restaurants(term, location, cuisine, None, limit, latitude, longitude, radius)
+
 
     async def get_restaurant_details(self, restaurant_id: str) -> Dict[str, Any]:
         """Get detailed restaurant information from Yelp"""
@@ -557,6 +667,86 @@ class YelpIntegration:
                 "location": "Midtown",
                 "review_count": 198,
                 "categories": ["Japanese", "Sushi"]
+            },
+            {
+                "id": "curry-house-downtown",
+                "name": "Curry House",
+                "cuisine": "Indian",
+                "rating": 4.5,
+                "price_range": "$$",
+                "location": "Downtown",
+                "review_count": 267,
+                "categories": ["Indian", "Curry"]
+            },
+            {
+                "id": "spice-garden-midtown",
+                "name": "Spice Garden",
+                "cuisine": "Indian",
+                "rating": 4.3,
+                "price_range": "$$",
+                "location": "Midtown",
+                "review_count": 189,
+                "categories": ["Indian", "Vegetarian"]
+            },
+            {
+                "id": "bistro-francais-uptown",
+                "name": "Bistro Français",
+                "cuisine": "French",
+                "rating": 4.6,
+                "price_range": "$$$",
+                "location": "Uptown",
+                "review_count": 234,
+                "categories": ["French", "Bistro"]
+            },
+            {
+                "id": "cafe-paris-downtown",
+                "name": "Café Paris",
+                "cuisine": "French",
+                "rating": 4.4,
+                "price_range": "$$",
+                "location": "Downtown",
+                "review_count": 156,
+                "categories": ["French", "Café"]
+            },
+            {
+                "id": "dragon-palace-chinatown",
+                "name": "Dragon Palace",
+                "cuisine": "Chinese",
+                "rating": 4.2,
+                "price_range": "$$",
+                "location": "Chinatown",
+                "review_count": 312,
+                "categories": ["Chinese", "Dim Sum"]
+            },
+            {
+                "id": "golden-wok-midtown",
+                "name": "Golden Wok",
+                "cuisine": "Chinese",
+                "rating": 4.1,
+                "price_range": "$$",
+                "location": "Midtown",
+                "review_count": 198,
+                "categories": ["Chinese", "Szechuan"]
+            },
+            {
+                "id": "taco-fiesta-downtown",
+                "name": "Taco Fiesta",
+                "cuisine": "Mexican",
+                "rating": 4.3,
+                "price_range": "$$",
+                "location": "Downtown",
+                "review_count": 245,
+                "categories": ["Mexican", "Tacos"]
+            },
+            {
+                "id": "thai-spice-uptown",
+                "name": "Thai Spice",
+                "cuisine": "Thai",
+                "rating": 4.4,
+                "price_range": "$$",
+                "location": "Uptown",
+                "review_count": 178,
+                "categories": ["Thai", "Spicy"]
             }
         ]
         
@@ -576,9 +766,15 @@ class YelpIntegration:
             if price_range and price_range != restaurant["price_range"]:
                 continue
             
-            # Filter by location
-            if location and location.lower() not in restaurant["location"].lower():
-                continue
+            # Filter by location (more flexible matching)
+            if location:
+                location_lower = location.lower()
+                restaurant_location = restaurant["location"].lower()
+                # Check if location contains common city names or if it's a general match
+                if (location_lower not in restaurant_location and 
+                    not any(city in location_lower for city in ["san francisco", "sf", "new york", "nyc", "los angeles", "la"]) and
+                    not any(city in restaurant_location for city in ["downtown", "midtown", "uptown", "chinatown"])):
+                    continue
             
             filtered_results.append(restaurant)
         

@@ -33,14 +33,14 @@ export const MenuDisplay = ({ menu }: MenuDisplayProps) => {
   return (
     <Card className="p-6">
       <div className="mb-4">
-        <h3 className="font-bold text-lg text-foreground">{menu.restaurant} Menu</h3>
-        <p className="text-sm text-muted-foreground">Standardized format with dietary information</p>
+        <h3 className="font-bold text-xl text-foreground">{menu.restaurant} Menu</h3>
+        <p className="text-base text-muted-foreground">Standardized format with dietary information</p>
       </div>
 
       <div className="space-y-6">
         {menu.categories.map((category, categoryIndex) => (
           <div key={categoryIndex}>
-            <h4 className="font-semibold text-foreground text-base mb-3 border-b border-border pb-1">
+            <h4 className="font-semibold text-foreground text-lg mb-3 border-b border-border pb-1">
               {category.name}
             </h4>
             
@@ -49,7 +49,7 @@ export const MenuDisplay = ({ menu }: MenuDisplayProps) => {
                 <div key={itemIndex} className="flex justify-between items-start gap-4">
                   <div className="flex-1">
                     <div className="flex items-center gap-2 mb-1">
-                      <h5 className="font-medium text-foreground">{item.name}</h5>
+                      <h5 className="font-medium text-foreground text-base">{item.name}</h5>
                       {item.dietary && (
                         <div className="flex gap-1">
                           {item.dietary.map((diet, dietIndex) => (
@@ -64,9 +64,9 @@ export const MenuDisplay = ({ menu }: MenuDisplayProps) => {
                         </div>
                       )}
                     </div>
-                    <p className="text-sm text-muted-foreground">{item.description}</p>
+                    <p className="text-base text-muted-foreground">{item.description}</p>
                   </div>
-                  <div className="font-semibold text-primary text-sm">{item.price}</div>
+                  <div className="font-semibold text-primary text-base">{item.price}</div>
                 </div>
               ))}
             </div>
@@ -78,7 +78,7 @@ export const MenuDisplay = ({ menu }: MenuDisplayProps) => {
         ))}
       </div>
 
-      <div className="mt-6 text-xs text-muted-foreground">
+      <div className="mt-6 text-sm text-muted-foreground">
         <div className="flex gap-4">
           <span><Badge className="bg-green-100 text-green-800 text-xs mr-1" variant="secondary">GF</Badge>Gluten Free</span>
           <span><Badge className="bg-blue-100 text-blue-800 text-xs mr-1" variant="secondary">V</Badge>Vegetarian</span>

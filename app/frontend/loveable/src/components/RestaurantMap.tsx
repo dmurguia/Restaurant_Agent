@@ -6,25 +6,39 @@ import { Button } from '@/components/ui/button';
 import { RestaurantCard } from '@/components/RestaurantCard';
 
 interface Restaurant {
-  id: string;
-  name: string;
+  id?: string;
+  restaurant_id?: string;
+  restaurant_name?: string;
+  name?: string;
   cuisine: string;
   location: string;
   rating: number;
-  priceRange: string;
-  availability: {
+  price_range?: string;
+  priceRange?: string;
+  image_url?: string;
+  imageUrl?: string;
+  description?: string;
+  available?: boolean;
+  date?: string;
+  time?: string;
+  party_size?: number;
+  reservation_url?: string;
+  url?: string;
+  phone?: string;
+  coordinates?: {
+    latitude: number;
+    longitude: number;
+  };
+  availability?: {
     date: string;
     times: string[];
     platform: string;
   }[];
-  imageUrl: string;
-  description: string;
-  reviews: {
+  reviews?: {
     source: string;
     excerpt: string;
     rating: number;
   }[];
-  coordinates?: [number, number]; // [lng, lat]
 }
 
 interface RestaurantMapProps {
@@ -75,10 +89,21 @@ export const RestaurantMap: React.FC<RestaurantMapProps> = ({
 
     // Add restaurant markers
     restaurants.forEach((restaurant) => {
-      const coordinates = restaurant.coordinates || [
-        -74.006 + (Math.random() - 0.5) * 0.1, // Random NYC area coordinates
-        40.7128 + (Math.random() - 0.5) * 0.1
-      ];
+      // Handle new coordinate structure (latitude/longitude object) or old structure (lng/lat array)
+      let coordinates: [number, number];
+      if (restaurant.coordinates && typeof restaurant.coordinates === 'object' && 'latitude' in restaurant.coordinates) {
+        // New structure: {latitude, longitude}
+        coordinates = [restaurant.coordinates.longitude, restaurant.coordinates.latitude];
+      } else if (Array.isArray(restaurant.coordinates)) {
+        // Old structure: [lng, lat]
+        coordinates = restaurant.coordinates;
+      } else {
+        // Fallback to random coordinates in San Francisco area
+        coordinates = [
+          -122.4194 + (Math.random() - 0.5) * 0.1, // Random SF area coordinates
+          37.7749 + (Math.random() - 0.5) * 0.1
+        ];
+      }
 
       // Create marker element
       const el = document.createElement('div');
@@ -113,10 +138,18 @@ export const RestaurantMap: React.FC<RestaurantMapProps> = ({
     if (restaurants.length > 0) {
       const bounds = new mapboxgl.LngLatBounds();
       restaurants.forEach(restaurant => {
-        const coordinates = restaurant.coordinates || [
-          -74.006 + (Math.random() - 0.5) * 0.1,
-          40.7128 + (Math.random() - 0.5) * 0.1
-        ];
+        // Use the same coordinate handling logic
+        let coordinates: [number, number];
+        if (restaurant.coordinates && typeof restaurant.coordinates === 'object' && 'latitude' in restaurant.coordinates) {
+          coordinates = [restaurant.coordinates.longitude, restaurant.coordinates.latitude];
+        } else if (Array.isArray(restaurant.coordinates)) {
+          coordinates = restaurant.coordinates;
+        } else {
+          coordinates = [
+            -122.4194 + (Math.random() - 0.5) * 0.1,
+            37.7749 + (Math.random() - 0.5) * 0.1
+          ];
+        }
         bounds.extend(coordinates);
       });
       

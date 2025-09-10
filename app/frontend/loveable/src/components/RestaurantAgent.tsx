@@ -20,25 +20,39 @@ interface Message {
 }
 
 interface Restaurant {
-  id: string;
-  name: string;
+  id?: string;
+  restaurant_id?: string;
+  restaurant_name?: string;
+  name?: string;
   cuisine: string;
   location: string;
   rating: number;
-  priceRange: string;
-  availability: {
+  price_range?: string;
+  priceRange?: string;
+  image_url?: string;
+  imageUrl?: string;
+  description?: string;
+  available?: boolean;
+  date?: string;
+  time?: string;
+  party_size?: number;
+  reservation_url?: string;
+  url?: string;
+  phone?: string;
+  coordinates?: {
+    latitude: number;
+    longitude: number;
+  };
+  availability?: {
     date: string;
     times: string[];
     platform: string;
   }[];
-  imageUrl: string;
-  description: string;
-  reviews: {
+  reviews?: {
     source: string;
     excerpt: string;
     rating: number;
   }[];
-  coordinates?: [number, number]; // [lng, lat]
 }
 
 interface MenuData {
@@ -114,6 +128,25 @@ export const RestaurantAgent = () => {
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [showMapView, setShowMapView] = useState(false);
+  const [restaurantPage, setRestaurantPage] = useState<{[messageId: string]: number}>({});
+
+  // Pagination helper functions
+  const getCurrentPage = (messageId: string) => restaurantPage[messageId] || 0;
+  const setCurrentPage = (messageId: string, page: number) => {
+    setRestaurantPage(prev => ({ ...prev, [messageId]: page }));
+  };
+  
+  const getPaginatedRestaurants = (restaurants: Restaurant[], messageId: string) => {
+    const currentPage = getCurrentPage(messageId);
+    const itemsPerPage = 5;
+    const startIndex = currentPage * itemsPerPage;
+    const endIndex = startIndex + itemsPerPage;
+    return restaurants.slice(startIndex, endIndex);
+  };
+  
+  const getTotalPages = (restaurants: Restaurant[]) => {
+    return Math.ceil(restaurants.length / 5);
+  };
 
   const handleSend = async () => {
     if (!input.trim()) return;
@@ -147,19 +180,30 @@ export const RestaurantAgent = () => {
         if (response.data.reservations) {
           // Convert backend reservation format to frontend format
           const restaurants = response.data.reservations.map((res: any) => ({
-            id: res.id || Math.random().toString(),
-            name: res.restaurant,
+            id: res.restaurant_id || res.id || Math.random().toString(),
+            restaurant_name: res.restaurant_name,
+            name: res.restaurant_name, // For backward compatibility
             cuisine: res.cuisine || "Unknown",
             location: res.location || "Unknown",
-            rating: 4.5, // Default rating
-            priceRange: res.price_estimate || "$$",
+            rating: res.rating || 4.5,
+            price_range: res.price_range,
+            priceRange: res.price_range, // For backward compatibility
+            image_url: res.image_url,
+            imageUrl: res.image_url, // For backward compatibility
+            description: `Restaurant in ${res.location}`,
+            available: res.available,
+            date: res.date,
+            time: res.time,
+            party_size: res.party_size,
+            reservation_url: res.reservation_url,
+            url: res.url,
+            phone: res.phone,
+            coordinates: res.coordinates,
             availability: [{
               date: res.date,
               times: [res.time],
               platform: res.platform || "Unknown"
             }],
-            imageUrl: "/api/placeholder/400/300",
-            description: `Restaurant in ${res.location}`,
             reviews: []
           }));
           agentResponse.restaurants = restaurants;
@@ -198,10 +242,11 @@ export const RestaurantAgent = () => {
   };
 
   const handleRestaurantSelect = (restaurant: Restaurant) => {
+    const restaurantName = restaurant.restaurant_name || restaurant.name || 'Unknown Restaurant';
     const agentResponse: Message = {
       id: Date.now().toString(),
       type: "agent",
-      content: `You selected ${restaurant.name}. Here are the details:`,
+      content: `You selected ${restaurantName}. Here are the details:`,
       restaurants: [restaurant],
       timestamp: new Date()
     };
@@ -217,7 +262,7 @@ export const RestaurantAgent = () => {
 
   return (
     <Card className="mx-auto max-w-4xl shadow-elegant">
-      <div className="flex h-[600px] flex-col">
+      <div className="flex h-[700px] flex-col">
         {/* Header */}
         <div className="border-b border-border p-4">
           <div className="flex items-center justify-between">
@@ -226,8 +271,8 @@ export const RestaurantAgent = () => {
                 <img src={aiIcon} alt="AI Assistant" className="h-full w-full object-cover" />
               </div>
               <div>
-                <h2 className="font-semibold text-foreground">Restaurant AI Assistant</h2>
-                <p className="text-sm text-muted-foreground">Unified reservations & dining intelligence</p>
+                <h2 className="text-lg font-semibold text-foreground">Restaurant AI Assistant</h2>
+                <p className="text-base text-muted-foreground">Unified reservations & dining intelligence</p>
               </div>
             </div>
             {currentRestaurants.length > 0 && (
@@ -264,14 +309,42 @@ export const RestaurantAgent = () => {
             <div className="space-y-4">
               {messages.map((message) => (
                 <div key={message.id} className={`flex ${message.type === 'user' ? 'justify-end' : 'justify-start'}`}>
-                  <div className={`max-w-[80%] ${message.type === 'user' ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'} rounded-lg p-3`}>
-                    <p className="text-sm">{message.content}</p>
+                  <div className={`max-w-[80%] ${message.type === 'user' ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'} rounded-lg p-4`}>
+                    <p className="text-base">{message.content}</p>
                     
                     {message.restaurants && (
-                      <div className="mt-4 grid gap-3">
-                        {message.restaurants.map((restaurant) => (
-                          <RestaurantCard key={restaurant.id} restaurant={restaurant} />
-                        ))}
+                      <div className="mt-4">
+                        <div className="grid gap-3">
+                          {getPaginatedRestaurants(message.restaurants, message.id).map((restaurant) => (
+                            <RestaurantCard key={restaurant.id} restaurant={restaurant} />
+                          ))}
+                        </div>
+                        
+                        {getTotalPages(message.restaurants) > 1 && (
+                          <div className="mt-4 flex items-center justify-between">
+                            <div className="text-sm text-muted-foreground">
+                              Showing {getCurrentPage(message.id) * 5 + 1}-{Math.min((getCurrentPage(message.id) + 1) * 5, message.restaurants.length)} of {message.restaurants.length} restaurants
+                            </div>
+                            <div className="flex gap-2">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setCurrentPage(message.id, getCurrentPage(message.id) - 1)}
+                                disabled={getCurrentPage(message.id) === 0}
+                              >
+                                Previous
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setCurrentPage(message.id, getCurrentPage(message.id) + 1)}
+                                disabled={getCurrentPage(message.id) >= getTotalPages(message.restaurants) - 1}
+                              >
+                                Next
+                              </Button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -283,13 +356,13 @@ export const RestaurantAgent = () => {
 
                     {message.suggestions && message.suggestions.length > 0 && (
                       <div className="mt-4">
-                        <p className="text-sm text-muted-foreground mb-2">Quick Actions:</p>
+                        <p className="text-base text-muted-foreground mb-2">Quick Actions:</p>
                         <div className="flex flex-wrap gap-2">
                           {message.suggestions.map((suggestion, index) => (
                             <button
                               key={index}
                               onClick={() => handleSuggestionClick(suggestion)}
-                              className="rounded-full bg-muted hover:bg-accent px-3 py-1.5 text-sm text-muted-foreground hover:text-accent-foreground transition-colors cursor-pointer border border-border hover:border-accent"
+                              className="rounded-full bg-muted hover:bg-accent px-4 py-2 text-base text-muted-foreground hover:text-accent-foreground transition-colors cursor-pointer border border-border hover:border-accent"
                             >
                               {suggestion}
                             </button>
@@ -308,7 +381,7 @@ export const RestaurantAgent = () => {
                       <div className="h-2 w-2 rounded-full bg-primary animate-pulse" />
                       <div className="h-2 w-2 rounded-full bg-primary animate-pulse delay-100" />
                       <div className="h-2 w-2 rounded-full bg-primary animate-pulse delay-200" />
-                      <span className="text-sm text-muted-foreground ml-2">Searching restaurants...</span>
+                      <span className="text-base text-muted-foreground ml-2">Searching restaurants...</span>
                     </div>
                   </div>
                 </div>
@@ -318,11 +391,15 @@ export const RestaurantAgent = () => {
         )}
 
         {/* Input */}
-        <div className="border-t border-border p-4">
+        <div className="border-t border-border p-6 bg-gradient-to-r from-muted/20 via-muted/30 to-muted/20 shadow-lg">
           {/* Suggestion Prompts */}
           {messages.length <= 1 && (
-            <div className="mb-4">
-              <p className="text-sm text-muted-foreground mb-3">Try asking me about:</p>
+            <div className="mb-6">
+              <div className="flex items-center gap-2 mb-4">
+                <div className="h-2 w-2 rounded-full bg-primary animate-pulse"></div>
+                <p className="text-lg font-semibold text-foreground">Start your conversation here</p>
+              </div>
+              <p className="text-base text-muted-foreground mb-3">Try asking me about:</p>
               <div className="flex flex-wrap gap-2">
                 {[
                   "Find reservations in NYC for tonight",
@@ -335,7 +412,7 @@ export const RestaurantAgent = () => {
                   <button
                     key={index}
                     onClick={() => handleSuggestionClick(prompt)}
-                    className="rounded-full bg-muted hover:bg-accent px-3 py-1.5 text-sm text-muted-foreground hover:text-accent-foreground transition-colors cursor-pointer border border-border hover:border-accent"
+                    className="rounded-full bg-muted hover:bg-accent px-4 py-2 text-base text-muted-foreground hover:text-accent-foreground transition-colors cursor-pointer border border-border hover:border-accent"
                   >
                     {prompt}
                   </button>
@@ -344,15 +421,21 @@ export const RestaurantAgent = () => {
             </div>
           )}
           
-          <div className="flex gap-2">
+          <div className="flex gap-3">
             <Input
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Ask about reservations, menus, or restaurant recommendations..."
               onKeyPress={(e) => e.key === 'Enter' && handleSend()}
-              className="flex-1"
+              className="flex-1 h-12 text-lg px-4 border-2 border-primary/20 focus:border-primary transition-colors"
             />
-            <Button onClick={handleSend} disabled={isLoading} variant="default">
+            <Button 
+              onClick={handleSend} 
+              disabled={isLoading} 
+              variant="default"
+              size="lg"
+              className="h-12 px-8 text-lg font-semibold"
+            >
               Send
             </Button>
           </div>
